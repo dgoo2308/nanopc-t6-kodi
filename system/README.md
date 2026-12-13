@@ -15,6 +15,7 @@ Services that only concern the owner's own setup (backups, tunnel, other web app
 | `etc/sysctl.d/90-kodi-stability.conf` | `kernel.panic = 10` (reboot 10 s after a panic) |
 | `etc/watchdog.conf` | hardware watchdog (self-reboot after a hard lockup) |
 | `etc/smartd.conf` | SMART health + temperature monitoring of the USB library disk |
+| `etc/ld.so.conf.d/00-ffmpeg-unified.conf` | the one ffmpeg (`/opt/ffmpeg-unified/lib`) for Kodi and every tool; run `ldconfig` after copying |
 | `etc/modprobe.d/rkvenc.conf` | VEPU580: `max_cores=2 pin_sessions=1` |
 | `etc/modules-load.d/rga3.conf` | load the out-of-tree `rga3.ko` at boot |
 | `etc/systemd/network/20-lan{0,1}.link` | stable NIC names by PCI path (cabled jack = lan0) |
