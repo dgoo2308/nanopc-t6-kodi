@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kodi - hardware status</title>
+<style>
+  :root { --bg:#111418; --card:#1a1f26; --line:#2a313b; --text:#e6e9ee; --dim:#8b95a3;
+          --dec:#4ea1ff; --enc:#f2994a; --scale:#9b7bf0; --gpu:#3ecf8e; --cpu:#e0c44a; --bad:#ff6b6b; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  header { display:flex; align-items:baseline; gap:16px; padding:14px 20px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; font-weight:600; }
+  header .dim a { color:var(--dim); }
+  main { padding:12px 16px; display:grid; gap:12px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  @media (max-width: 1100px) { main { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 640px) { main { grid-template-columns: 1fr; } }
+  section { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
+  section.wide { grid-column: 1 / -1; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); margin:0 0 10px; font-weight:600; }
+  .dim { color:var(--dim); }
+  .row { display:grid; grid-template-columns: 1fr auto; gap:3px 10px; align-items:center; padding:6px 0; border-top:1px solid var(--line); }
+  .row.compact { padding:4px 0; }
+  .row.compact .what { display:none; }
+  .row:first-of-type { border-top:0; }
+  .name { font-weight:600; }
+  .what { color:var(--dim); font-size:12px; display:block; }
+  .kv { display:grid; grid-template-columns: 1fr auto; gap:2px 10px; font-size:12px; margin-top:8px; font-variant-numeric: tabular-nums; }
+  .kv span:nth-child(odd) { color:var(--dim); }
+  .kv span:nth-child(even) { text-align:right; }
+  .procs { font-size:12px; color:var(--dim); display:flex; flex-wrap:wrap; gap:4px 18px; }
+  .procs b { color:var(--text); font-weight:500; }
+  .val { font-variant-numeric: tabular-nums; text-align:right; white-space:nowrap; }
+  .bar { grid-column:1 / -1; height:6px; background:#0d1014; border-radius:3px; overflow:hidden; }
+  .bar > i { display:block; height:100%; width:0; transition: width .4s; }
+  canvas.spark { grid-column:1 / -1; width:100%; height:22px; display:block; }
+  .users { grid-column:1 / -1; font-size:12px; color:var(--dim); }
+  .idle { opacity:.55; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric: tabular-nums; }
+  td, th { text-align:left; padding:5px 8px 5px 0; border-top:1px solid var(--line); vertical-align:top; }
+  th { color:var(--dim); font-weight:500; font-size:12px; border-top:0; }
+  .tag { display:inline-block; padding:0 6px; border-radius:4px; font-size:12px; background:#0d1014; }
+  .hw { color:var(--gpu); } .sw { color:var(--cpu); }
+  .cores { display:grid; grid-template-columns: repeat(8, 1fr); gap:4px; margin-top:6px; }
+  .core { text-align:center; font-size:11px; color:var(--dim); }
+  .core .col { height:40px; background:#0d1014; border-radius:3px; position:relative; overflow:hidden; margin-bottom:3px; }
+  .core .col i { position:absolute; bottom:0; left:0; right:0; background:var(--cpu); transition: height .4s; }
+  #stale { color:var(--bad); display:none; }
+  .stack { display:flex; height:14px; border-radius:4px; overflow:hidden; background:#0d1014; margin:4px 0 6px; }
+  .stack > i { display:block; height:100%; transition: width .4s; }
+  .legend { display:flex; flex-wrap:wrap; gap:2px 16px; font-size:12px; color:var(--dim); }
+  .legend b { color:var(--text); font-weight:500; }
+  .sw8 { display:inline-block; width:8px; height:8px; border-radius:2px; margin-right:5px; vertical-align:baseline; }
+  .memgrid { display:grid; grid-template-columns: minmax(0,2fr) minmax(0,3fr); gap:4px 24px; }
+  @media (max-width: 900px) { .memgrid { grid-template-columns: 1fr; } }
+  .memtab td, .memtab th { padding:3px 8px 3px 0; font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>kodi &middot; hardware status</h1>
+  <span class="dim" id="upd">loading...</span>
+  <span id="stale">no fresh data - is hw-status.service running?</span>
+  <span class="dim" style="margin-left:auto"><a href="../health/">library health</a></span>
+</header>
+<main>
+  <section class="wide"><h2>What is using the hardware now</h2><div id="now"></div></section>
+  <section><h2>Decoders</h2><div id="decode"></div></section>
+  <section><h2>Encoders</h2><div id="encode"></div></section>
+  <section><h2>Scalers (RGA)</h2><div id="scale"></div></section>
+  <section><h2>GPU &amp; CPU</h2><div id="gpu"></div><div id="cpu"></div><div id="sys"></div></section>
+  <section class="wide"><h2>Memory (RAM 3.7 GB, shared by Kodi, streams, server)</h2><div id="mem"></div></section>
+  <section class="wide"><h2>Top processes (CPU, 100% = one core)</h2><div id="top" class="procs"></div></section>
+</main>
+<script>
+const COLORS = { decode: '--dec', encode: '--enc', scale: '--scale', gpu: '--gpu', cpu: '--cpu' };
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmt = (v, unit='%') => v == null ? '-' : (Math.round(v) + unit);
+
+function spark(canvas, data, color) {
+  const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  const g = canvas.getContext('2d'); g.scale(dpr, dpr); g.clearRect(0, 0, w, h);
+  if (!data || !data.length) return;
+  const n = 120, step = w / (n - 1), off = n - data.length;
+  g.beginPath(); let started = false;
+  data.forEach((v, i) => {
+    if (v == null) { started = false; return; }
+    const x = (off + i) * step, y = h - 1 - (Math.min(v, 100) / 100) * (h - 2);
+    started ? g.lineTo(x, y) : g.moveTo(x, y); started = true;
+  });
+  g.strokeStyle = color; g.lineWidth = 1.5; g.stroke();
+}
+
+function row(id, name, what, val, pct, kind, users, hist) {
+  const idle = (pct == null || pct < 0.5) && !(users && users.length);
+  const quiet = idle && hist !== undefined && !(hist || []).some(v => v != null && v >= 0.5);
+  if (quiet) return `<div class="row compact idle"><div><span class="name">${esc(name)}</span> <span class="what">${esc(what)}</span></div><div class="val">idle</div></div>`;
+  return `<div class="row ${idle ? 'idle' : ''}">
+    <div><span class="name">${esc(name)}</span> <span class="what">${esc(what)}</span></div>
+    <div class="val">${val}</div>
+    <div class="bar"><i style="width:${Math.min(pct || 0, 100)}%;background:var(${COLORS[kind]})"></i></div>
+    <canvas class="spark" data-id="${id}" data-kind="${kind}"></canvas>
+    ${users && users.length ? `<div class="users">used by ${users.map(u => `<span title="pid ${u.pid}">` + esc(u.name) + (u.what ? ': <b>' + esc(u.what) + '</b>' : '') + (u.busy != null ? ' ' + fmt(u.busy) : '') + '</span>').join(', ')}</div>` : ''}
+  </div>`;
+}
+
+function blockVal(b) {
+  const parts = [];
+  if (b.busy != null) parts.push(`<b>${fmt(b.busy)}</b> busy`);
+  if (b.rate != null) parts.push(`${b.rate.toFixed(b.rate < 10 ? 1 : 0)} ${b.kind === 'scale' ? 'jobs' : 'fps'}/s`.replace('fps/s', 'fps'));
+  if (b.sessions) parts.push(`${b.sessions} session${b.sessions > 1 ? 's' : ''}`);
+  if (b.busy == null && b.source === 'interrupts') parts.push('<span class="dim">(no busy counter)</span>');
+  return parts.join(' &middot; ') || '<span class="dim">-</span>';
+}
+
+const MEMSEG = [['video', 'video buffers', '--dec'], ['programs', 'programs', '--cpu'], ['cache', 'file cache', '--scale'],
+                ['kernel', 'kernel', '--enc'], ['free', 'free', '--line']];
+const gb = mb => (mb / 1024).toFixed(mb >= 1024 ? 1 : 2) + ' GB';
+function memCard(m, hist) {
+  if (!m || !m.split) return '<p class="dim">-</p>';
+  const tot = m.total_mb || 1, sp = m.split;
+  const low = m.available_mb < 600;
+  const bar = MEMSEG.map(([k, , c]) => `<i title="${k} ${sp[k]} MB" style="width:${100 * (sp[k] || 0) / tot}%;background:var(${c})"></i>`).join('');
+  const legend = MEMSEG.map(([k, n, c]) => `<span><i class="sw8" style="background:var(${c})"></i>${n} <b>${sp[k] >= 1024 ? gb(sp[k]) : sp[k] + ' MB'}</b></span>`).join('');
+  const vid = Object.entries(m.video || {}).map(([n, v]) => `${esc(n)} ${v} MB`).join(' &middot; ');
+  const groups = (m.groups || []).filter(g => g.ram_mb + g.video_mb > 0).map(g => `<tr>
+      <td><b>${esc(g.name)}</b>${g.what ? ' <span class="dim">' + esc(g.what) + '</span>' : ''}</td>
+      <td class="val">${g.ram_mb} MB</td><td class="val">${g.video_mb ? g.video_mb + ' MB' : '<span class="dim">-</span>'}</td></tr>`).join('');
+  return `<div class="memgrid"><div>
+      <div class="row" style="border-top:0;padding-top:0"><div><span class="name">available</span>
+        <span class="what">what new programs and video buffers can still get</span></div>
+        <div class="val"${low ? ` style="color:${css('--bad')}"` : ''}><b>${gb(m.available_mb)}</b> of ${gb(tot)}</div>
+        <canvas class="spark" data-id="mem" data-kind="cpu"></canvas></div>
+      <div class="stack">${bar}</div><div class="legend">${legend}</div>
+      <div class="kv"><span>video buffers by type</span><span>${vid}</span>
+        <span>swap used</span><span>${m.swap_used_mb} MB of ${gb(m.swap_total_mb || 0)}</span>
+        <span>CMA free (reserved for video, lent out when idle)</span><span>${m.cma_free_mb} of ${m.cma_total_mb} MB</span></div>
+    </div><div>
+      <table class="memtab"><tr><th>who</th><th class="val">RAM</th><th class="val">video buffers</th></tr>${groups}</table>
+    </div></div>`;
+}
+
+function render(s) {
+  const age = Date.now() / 1000 - s.time;
+  document.getElementById('upd').textContent = 'updated ' + new Date(s.time * 1000).toLocaleTimeString();
+  document.getElementById('stale').style.display = age > 5 ? 'inline' : 'none';
+  const H = s.history || {};
+
+  // now
+  let now = '';
+  const k = s.kodi || {};
+  if (k.playing) {
+    now += `<table><tr><th>Kodi</th><th>Video</th><th>Decoder</th><th>Audio</th></tr><tr>
+      <td><b>${esc(k.title)}</b> <span class="dim">${esc(k.time)} / ${esc(k.duration)}${k.paused ? ' (paused)' : ''}</span></td>
+      <td>${esc(k.size)} @ ${esc(k.fps)} fps</td>
+      <td><span class="tag ${k.hw ? 'hw' : 'sw'}">${k.hw ? 'HW' : 'SW'}</span> ${esc(k.decoder)}</td>
+      <td>${esc(k.audio)}</td></tr></table>`;
+  } else {
+    now += `<p class="dim">Kodi: ${k.running === false ? 'not running' : 'nothing playing'}</p>`;
+  }
+  if (s.pipelines && s.pipelines.length) {
+    now += `<table style="margin-top:10px"><tr><th>ffmpeg</th><th>Input</th><th>Decode</th><th>Scale</th><th>Encode</th><th>CPU</th></tr>` +
+      s.pipelines.map(p => `<tr><td>${esc(p.owner)} <span class="dim">[${p.pid}]</span></td><td>${esc(p.input)}</td>
+        <td><span class="tag ${p.decode.startsWith('HW') ? 'hw' : 'sw'}">${esc(p.decode)}</span></td>
+        <td>${esc(p.scale)}</td>
+        <td><span class="tag ${p.encode.startsWith('HW') ? 'hw' : (p.encode.startsWith('SW') ? 'sw' : '')}">${esc(p.encode)}</span></td>
+        <td>${fmt(p.cpu)}</td></tr>`).join('') + `</table>`;
+  } else {
+    now += `<p class="dim">No streams or transcodes running.</p>`;
+  }
+  document.getElementById('now').innerHTML = now;
+
+  for (const kind of ['decode', 'encode', 'scale']) {
+    document.getElementById(kind).innerHTML = s.blocks.filter(b => b.kind === kind)
+      .map(b => row(b.id, b.label.replace(/^(Decoder|Encoder) /, ''), b.what, blockVal(b), b.busy, kind, b.users, H[b.id])).join('');
+  }
+  const g = s.gpu;
+  document.getElementById('gpu').innerHTML = row('gpu', 'Mali G610', `${g.freq_mhz || '-'} MHz`,
+      g.busy == null ? '<span class="dim">' + esc(g.note || '-') + '</span>' : `<b>${fmt(g.busy)}</b> busy`, g.busy, 'gpu', g.users);
+
+  const c = s.cpu;
+  const fq = Object.entries(c.freq_mhz || {}).map(([n, v]) => `${n} ${v}`).join(' \u00b7 ') + ' MHz';
+  document.getElementById('cpu').innerHTML = row('cpu', 'CPU 8 cores', fq, `<b>${fmt(c.total)}</b> total`, c.total, 'cpu', null) +
+    `<div class="cores">${c.cores.map((v, i) => `<div class="core"><div class="col"><i style="height:${v || 0}%"></i></div>${i < 4 ? 'A55' : 'A76'}<br>${fmt(v)}</div>`).join('')}</div>`;
+  const t = s.temps || {}, m = s.mem || {};
+  const hot = v => v >= 80 ? ` style="color:${css('--bad')}"` : '';
+  document.getElementById('sys').innerHTML = `<div class="kv">
+    <span>SoC / big / little</span><span${hot(t.package)}>${(t.package ?? 0).toFixed(0)} / ${Math.max(t.bigcore0 ?? 0, t.bigcore2 ?? 0).toFixed(0)} / ${(t.littlecore ?? 0).toFixed(0)} &deg;C</span>
+    <span>GPU / NPU</span><span${hot(t.gpu)}>${(t.gpu ?? 0).toFixed(0)} / ${(t.npu ?? 0).toFixed(0)} &deg;C</span>
+    </div>`;
+  document.getElementById('mem').innerHTML = memCard(m, H.mem);
+  document.getElementById('top').innerHTML = (s.top || []).map(p => `<span><b>${esc(p.name)}</b> ${fmt(p.cpu)}</span>`).join('');
+
+  document.querySelectorAll('canvas.spark').forEach(cv => spark(cv, H[cv.dataset.id], css(COLORS[cv.dataset.kind])));
+}
+
+async function tick() {
+  try {
+    const r = await fetch('status.json', { cache: 'no-store' });
+    if (r.ok) render(await r.json());
+  } catch (e) { document.getElementById('stale').style.display = 'inline'; }
+  setTimeout(tick, 1000);
+}
+tick();
+</script>
+</body>
+</html>

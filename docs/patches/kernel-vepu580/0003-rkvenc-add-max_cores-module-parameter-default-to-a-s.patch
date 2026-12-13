@@ -1,0 +1,57 @@
+From 80220b20aebb2cd0b400fe4d43e3b74118d677a8 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Sep 2026 17:49:09 +0700
+Subject: [PATCH] rkvenc: add max_cores module parameter, default to a single
+ core
+
+With both cores active the scheduler dispatches to the first idle core and
+tasks on the secondary core hit rk_iommu page faults on fdbef000.iommu
+(IOVA not mapped for that core), followed by core error status, a failed
+soft reset and a CRU reset that aborts the encode (seen with ffmpeg
+h264_rkmpp at ~255 frames; the serial mpi_enc_test never leaves core 0 and
+encodes 700 frames fine). Skip cores >= max_cores before any hardware,
+service or CCU registration so nothing half-registered is left behind.
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01S2oy21k5hamtXnBL2eu6mo
+---
+ .../media/platform/rockchip/rkvenc/rkvenc_drv.c  | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc_drv.c b/drivers/media/platform/rockchip/rkvenc/rkvenc_drv.c
+index 4d39c62c0..1a6e0064b 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc_drv.c
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc_drv.c
+@@ -40,6 +40,17 @@ static const struct dev_pm_ops rkvenc_pm_ops = {
+ };
+ 
+ /* ---- CCU probe ---- */
++/*
++ * Number of encoder cores to bring up. Tasks are dispatched to the first
++ * idle core, and with two cores active a task on the secondary core can
++ * reference buffers that are not mapped for it (rk_iommu page faults on
++ * the secondary IOMMU, core error status, CRU reset). Until the shared
++ * domain handling is fixed, default to a single core, which is plenty.
++ */
++static int max_cores = 1;
++module_param(max_cores, int, 0444);
++MODULE_PARM_DESC(max_cores, "Number of rkvenc cores to enable (default 1)");
++
+ static int rkvenc_ccu_probe(struct platform_device *pdev)
+ {
+ 	struct rkvenc_ccu *ccu;
+@@ -302,6 +313,11 @@ static int rkvenc_core_probe(struct platform_device *pdev)
+ 		enc->core_id = core_id;
+ 	}
+ 
++	if (enc->core_id >= max_cores) {
++		dev_info(dev, "core %d disabled (max_cores=%d)\n", enc->core_id, max_cores);
++		return -ENODEV;
++	}
++
+ 	/* HW probe: clocks, resets, IOMMU, register space */
+ 	ret = rkvenc_hw_probe(enc, pdev);
+ 	if (ret)
+-- 
+2.34.1
+

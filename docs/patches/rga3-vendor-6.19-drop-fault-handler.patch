@@ -1,0 +1,20 @@
+--- rga_iommu.c.bak-faulthandler-20261212-143416	2026-09-29 21:32:31.588594586 +0700
++++ rga_iommu.c	2026-12-12 14:34:16.103490401 +0700
+@@ -338,9 +338,14 @@
+ 			if (main_iommu == NULL) {
+ 				main_iommu = scheduler->iommu_info;
+ 				main_iommu_index = i;
+-				iommu_set_fault_handler(main_iommu->domain,
+-							rga_iommu_intr_fault_handler,
+-							(void *)scheduler);
++				/*
++				 * 6.19 port: iommu_set_fault_handler() WARN_ONs and no-ops on a
++				 * DMA-API (iova-cookie) default domain, which is what we get from
++				 * the mainline rockchip-iommu. Faults are still logged by
++				 * rk_iommu's report path; a faulting job then times out instead
++				 * of failing fast.
++				 */
++				(void)rga_iommu_intr_fault_handler;
+ 			} else {
+ 				scheduler->iommu_info->domain = main_iommu->domain;
+ 				scheduler->iommu_info->default_dev = main_iommu->default_dev;

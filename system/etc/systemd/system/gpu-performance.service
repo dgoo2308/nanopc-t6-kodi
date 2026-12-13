@@ -1,0 +1,13 @@
+[Unit]
+Description=Mali G610 (panthor) performance governor - fixes 4K render frame drops
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'echo performance > /sys/class/devfreq/fb000000.gpu/governor'
+# GPU busy time per process in /proc/<pid>/fdinfo, used by hw-status (2026-12-13)
+ExecStart=-/bin/sh -c 'echo 3 > /sys/bus/platform/drivers/panthor/fb000000.gpu/profiling'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

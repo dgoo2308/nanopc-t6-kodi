@@ -1,0 +1,7 @@
+[Unit]
+Description=hourly netconsole heartbeat
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1h
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,32 @@
+From 56c861ad834713969bd83619c54a6395c83e4990 Mon Sep 17 00:00:00 2001
+From: kodi <kodi@local>
+Date: Sat, 12 Dec 2026 14:43:49 +0700
+Subject: [PATCH 13/15] configure: resolve nested HWACCEL_LIBRARY_LIST conflict
+ (rkmpp only; v4l2_request is autodetect, as in mainline+LibreELEC)
+
+---
+ configure | 7 -------
+ 1 file changed, 7 deletions(-)
+
+diff --git a/configure b/configure
+index 1c464a6efd..c584b43b15 100755
+--- a/configure
++++ b/configure
+@@ -2167,14 +2167,7 @@ HWACCEL_LIBRARY_LIST="
+     mmal
+     omx
+     opencl
+-<<<<<<< ours
+-<<<<<<< ours
+     rkmpp
+-=======
+-    v4l2_request
+->>>>>>> theirs
+-=======
+->>>>>>> theirs
+ "
+ 
+ DOCUMENT_LIST="
+-- 
+2.34.1
+

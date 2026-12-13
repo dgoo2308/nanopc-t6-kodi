@@ -1,0 +1,17 @@
+#!/usr/bin/python3
+"""Receive netconsole UDP packets and append them to a rotating log (kodi box crash capture)."""
+import socket, logging, logging.handlers, datetime
+PORT = 6666
+log = logging.getLogger("nc")
+h = logging.handlers.RotatingFileHandler("/var/log/netconsole/kodi.log", maxBytes=20_000_000, backupCount=5)
+h.setFormatter(logging.Formatter("%(message)s"))
+log.addHandler(h); log.setLevel(logging.INFO)
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(("0.0.0.0", PORT))
+log.info("%s receiver started on udp/%d", datetime.datetime.utcnow().isoformat(timespec="seconds"), PORT)
+while True:
+    data, (ip, _) = s.recvfrom(65535)
+    ts = datetime.datetime.utcnow().isoformat(timespec="milliseconds")
+    for line in data.decode("utf-8", "replace").splitlines():
+        log.info("%sZ %s %s", ts, ip, line)
+    h.flush()

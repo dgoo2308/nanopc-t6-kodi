@@ -1,0 +1,83 @@
+From c6ee904078ab4919d4183150c89b6964716b74c2 Mon Sep 17 00:00:00 2001
+From: dgoo2308 <dgoo2308@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 10:31:17 +0700
+Subject: [PATCH 4/5] rkvenc: qos_priority module parameter (VEPU580 QoS
+ priority, 0 = HW default)
+
+---
+ .../platform/rockchip/rkvenc/rkvenc_hw.c      | 45 +++++++++++++++++++
+ 1 file changed, 45 insertions(+)
+
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc_hw.c b/drivers/media/platform/rockchip/rkvenc/rkvenc_hw.c
+index ce55da43c..ffa6ab9cf 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc_hw.c
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc_hw.c
+@@ -9,6 +9,7 @@
+ #include <linux/clk.h>
+ #include <linux/delay.h>
+ #include <linux/iopoll.h>
++#include <linux/io.h>
+ #include <linux/ioport.h>
+ #include <linux/interrupt.h>
+ #include <linux/module.h>
+@@ -493,6 +494,49 @@ irqreturn_t rkvenc_hw_irq(int irq, void *param)
+ 	return ret;
+ }
+ 
++/* --- RK3588 VEPU580 memory QoS ------------------------------------------------
++ * Under DDR contention (e.g. Kodi decoding 4K on rkvdec + GPU) the VEPU580 loses
++ * bus arbitration and reads stale reference data, smearing the top macroblock
++ * rows of inter frames. The vendor programs a high QoS priority for the encoder
++ * masters; mainline pm-domains only save/restores the value, and nothing sets it,
++ * so it sits at the low power-on default. Raise it after each power-on (the core
++ * is powered here, so the fdf60xxx QoS block in PD_VENC0 is safe to touch). */
++#define RKVENC_QOS_PRIORITY	0x08
++#define RKVENC_QOS_MODE		0x0c
++static const u32 rkvenc_qos_phys[3] = { 0xfdf60000, 0xfdf60200, 0xfdf60400 };
++static void __iomem *rkvenc_qos_io[3];
++static int rkvenc_qos_logged;
++
++/* Live-tunable QoS priority value written to each encoder master's QOS_PRIORITY
++ * register after power-on. 0 = leave the hardware default untouched (safe).
++ * Default HW value reads 0x80000000, so the priority field is in the high bits.
++ * Sweep at runtime:  echo 0xc0000000 > /sys/module/rkvenc/parameters/qos_priority */
++static unsigned int qos_priority;
++module_param(qos_priority, uint, 0644);
++MODULE_PARM_DESC(qos_priority, "VEPU580 QOS_PRIORITY value (0=leave HW default)");
++
++static void rkvenc_set_qos_priority(struct rkvenc_dev *enc)
++{
++	int i;
++
++	for (i = 0; i < 3; i++) {
++		if (!rkvenc_qos_io[i])
++			rkvenc_qos_io[i] = ioremap(rkvenc_qos_phys[i], 0x20);
++		if (!rkvenc_qos_io[i])
++			continue;
++		if (!rkvenc_qos_logged)
++			dev_info(enc->dev,
++				 "vepu580 qos[%d]@%08x priority=0x%08x mode=0x%08x (qos_priority=0x%08x)\n",
++				 i, rkvenc_qos_phys[i],
++				 readl_relaxed(rkvenc_qos_io[i] + RKVENC_QOS_PRIORITY),
++				 readl_relaxed(rkvenc_qos_io[i] + RKVENC_QOS_MODE),
++				 qos_priority);
++		if (qos_priority)
++			writel(qos_priority, rkvenc_qos_io[i] + RKVENC_QOS_PRIORITY);
++	}
++	rkvenc_qos_logged = 1;
++}
++
+ /* ---- Run task: write registers and start HW ---- */
+ int rkvenc_hw_run(struct rkvenc_dev *enc, struct rkvenc_mpp_task *mpp_task)
+ {
+@@ -510,6 +554,7 @@ int rkvenc_hw_run(struct rkvenc_dev *enc, struct rkvenc_mpp_task *mpp_task)
+ 	pm_runtime_get_sync(enc->dev);
+ 	pm_stay_awake(enc->dev);
+ 	rkvenc_hw_clk_on(enc);
++	rkvenc_set_qos_priority(enc);
+ 
+ 	/* Reset group down_read if available */
+ 	if (enc->reset_group)
+-- 
+2.34.1
+

@@ -1,0 +1,44 @@
+#!/bin/bash
+# Starts kodi.service when the TV comes out of standby while Kodi is not running.
+# Kodi quits on purpose when the TV goes to standby (CEC standby_pc_on_tv_standby = Quit). With Kodi
+# gone nobody holds a CEC address, and the TV's power-on is then invisible to the box (no HDMI
+# hotplug either, verified 2026-12-12). So while Kodi is off this holds a CEC address, polls the TV's
+# power status, and starts Kodi on a standby -> on transition. Only a transition counts, so stopping
+# Kodi by hand while the TV is on leaves it stopped.
+TAG=kodi-cec-wake
+DEV=/dev/cec0
+log() { logger -t "$TAG" -- "$*"; }
+claimed=0
+seen_standby=0
+while true; do
+    if [ "$(systemctl is-active kodi)" != inactive ] && [ "$(systemctl is-active kodi)" != failed ]; then
+        claimed=0; seen_standby=0; sleep 5; continue
+    fi
+    if [ $claimed = 0 ]; then
+        if cec-ctl -d $DEV --playback --osd-name Kodi >/dev/null 2>&1; then
+            claimed=1; log "kodi is off: holding a CEC address, watching the TV"
+        else
+            sleep 10; continue
+        fi
+    fi
+    st=$(timeout 5 cec-ctl -d $DEV --to 0 --give-device-power-status 2>/dev/null |
+         sed -n 's/.*pwr-state: \([a-z-]*\).*/\1/p' | head -1)
+    case "$st" in
+        on|to-on)
+            if [ $seen_standby = 1 ]; then
+                log "TV came on (was in standby): starting kodi"
+                cec-ctl -d $DEV --clear >/dev/null 2>&1 || true
+                claimed=0; seen_standby=0
+                systemctl reset-failed kodi 2>/dev/null || true
+                systemctl start --no-block kodi
+                sleep 20
+            fi ;;
+        standby|to-standby)
+            [ $seen_standby = 0 ] && log "TV is in standby ($st)"
+            seen_standby=1 ;;
+        *)  # no answer: an HDMI/CEC blip (LG standby pulses HPD), not a power state - ignore.
+            # Counting it as standby started Kodi with the TV still off (2026-12-13 10:44).
+            ;;
+    esac
+    sleep 3
+done

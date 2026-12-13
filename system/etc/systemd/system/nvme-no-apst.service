@@ -1,0 +1,14 @@
+[Unit]
+Description=Disable NVMe APST to work around RK3588 power-management bug
+DefaultDependencies=no
+After=systemd-modules-load.service
+Before=local-fs-pre.target
+ConditionPathExistsGlob=/sys/class/nvme/nvme*
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/bash -c 'for d in /sys/class/nvme/nvme*/power/pm_qos_latency_tolerance_us; do [ -w "$d" ] && echo 0 > "$d" || true; done'
+
+[Install]
+WantedBy=sysinit.target

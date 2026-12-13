@@ -1,0 +1,40 @@
+--- a/src/gallium/drivers/panfrost/pan_resource.c
++++ b/src/gallium/drivers/panfrost/pan_resource.c
+@@ -1881,16 +1881,29 @@
+                panfrost_resource_setup(screen, prsrc, DRM_FORMAT_MOD_LINEAR,
+                                        prsrc->image.layout.format);
+ 
+-               /* converting the resource from tiled to linear and back
+-                * shouldn't increase memory usage...
++               /* The linear layout pads the row stride (e.g. 720 -> 768
++                * bytes) while 16x16 tiling only pads the height, so the
++                * linear image can be LARGER than the tiled image this BO
++                * was sized for. Copying it into the old BO then overflows
++                * the BO (corrupt bottom rows, SIGSEGV). The assert below is
++                * compiled out in release builds; when the linear layout
++                * does not fit, stay tiled instead of converting.
+                 */
+-               assert(prsrc->image.layout.data_size <= panfrost_bo_size(bo));
++               if (prsrc->image.layout.data_size > panfrost_bo_size(bo)) {
++                  perf_debug(ctx, "Linear layout does not fit BO, staying tiled");
++                  panfrost_resource_setup(screen, prsrc,
++                                          DRM_FORMAT_MOD_ARM_16X16_BLOCK_U_INTERLEAVED,
++                                          prsrc->image.layout.format);
++                  panfrost_store_tiled_images(trans, prsrc);
++               } else {
++                  assert(prsrc->image.layout.data_size <= panfrost_bo_size(bo));
+ 
+-               util_copy_rect(
+-                  bo->ptr.cpu + prsrc->image.layout.slices[0].offset,
+-                  prsrc->base.format, prsrc->image.layout.slices[0].row_stride,
+-                  0, 0, transfer->box.width, transfer->box.height, trans->map,
+-                  transfer->stride, 0, 0);
++                  util_copy_rect(
++                     bo->ptr.cpu + prsrc->image.layout.slices[0].offset,
++                     prsrc->base.format, prsrc->image.layout.slices[0].row_stride,
++                     0, 0, transfer->box.width, transfer->box.height, trans->map,
++                     transfer->stride, 0, 0);
++               }
+             } else {
+                panfrost_store_tiled_images(trans, prsrc);
+             }

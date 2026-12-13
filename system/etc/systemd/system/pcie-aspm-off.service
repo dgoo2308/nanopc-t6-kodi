@@ -1,0 +1,13 @@
+[Unit]
+Description=Disable PCIe ASPM (RK3588 PCIe hard-lockup mitigation, 2026-10-28)
+DefaultDependencies=no
+After=sysinit.target
+Before=basic.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'echo performance > /sys/module/pcie_aspm/parameters/policy'
+
+[Install]
+WantedBy=sysinit.target

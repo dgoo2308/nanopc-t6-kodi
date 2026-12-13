@@ -1,0 +1,40 @@
+From 718914024eab69cb88818b496a83a2352b6e65a6 Mon Sep 17 00:00:00 2001
+From: dgoo2308 <dgoo2308@users.noreply.github.com>
+Date: Mon, 25 May 2026 23:11:24 +0700
+Subject: [PATCH] windowing/gbm: force synchronous GUI commits on panfork
+ (RK3588)
+
+On panfork Mesa EGL_ANDROID_native_fence_sync is advertised but
+eglDupNativeFenceFDANDROID returns EGL_BAD_PARAMETER; the async present
+path then commits without IN_FENCE_FD and with DRM_MODE_ATOMIC_NONBLOCK,
+racing into a per-frame "atomic commit failed: Device or resource busy"
+flood plus eventual SIGSEGV/SIGBUS/hang.
+
+Force async=false in PresentRender so FlushFence() is never called and
+commits are synchronous. Eliminates the failure at the root.
+Local fix for this RK3588/panfork box; not for upstream.
+---
+ xbmc/windowing/gbm/WinSystemGbmGLESContext.cpp | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/xbmc/windowing/gbm/WinSystemGbmGLESContext.cpp b/xbmc/windowing/gbm/WinSystemGbmGLESContext.cpp
+index 6ad94cf060..450508e4f1 100644
+--- a/xbmc/windowing/gbm/WinSystemGbmGLESContext.cpp
++++ b/xbmc/windowing/gbm/WinSystemGbmGLESContext.cpp
+@@ -139,7 +139,12 @@ void CWinSystemGbmGLESContext::PresentRender(bool rendered, bool videoLayer)
+ 
+   if (rendered || videoLayer)
+   {
+-    bool async = !videoLayer && m_eglFence;
++    // RK3588/panfork: eglDupNativeFenceFDANDROID returns EGL_BAD_PARAMETER
++    // (extension advertised but native-fence FD export is non-functional).
++    // The async path then commits without an IN_FENCE_FD and races itself
++    // -> per-frame "atomic commit failed: Device or resource busy" storm
++    // and eventual SEGV/BUS/hang. Force synchronous GUI commits here.
++    bool async = false;
+     if (rendered)
+     {
+ #if defined(EGL_ANDROID_native_fence_sync) && defined(EGL_KHR_fence_sync)
+-- 
+2.34.1
+

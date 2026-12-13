@@ -1,0 +1,80 @@
+From 14fc3147fb73c1962651f4b8235945660469fb92 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Sep 2026 17:19:39 +0700
+Subject: [PATCH] rkvenc: fix imported buffer size (sum sg segments, raise max
+ seg size)
+
+rkvenc_dma_import_fd() took sg_dma_len() of the first segment only. With
+dma-iommu the IOVA range is contiguous but split into 64 KiB segments (the
+device never raised its max segment size), so every imported buffer was
+recorded as 64 KiB and the register guardrail rejected any address beyond
+that, e.g. the NV12 second-plane address of a 720x302 frame
+("guardrail: class 1 reg[1]=... outside iova [...+0x10000)"), failing every
+encode task. Sum the contiguous DMA segments and set the max segment size
+to 4 GiB in the core probe.
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01S2oy21k5hamtXnBL2eu6mo
+---
+ .../platform/rockchip/rkvenc/rkvenc_drv.c     |  4 ++++
+ .../platform/rockchip/rkvenc/rkvenc_iommu.c   | 22 ++++++++++++++++++-
+ 2 files changed, 25 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc_drv.c b/drivers/media/platform/rockchip/rkvenc/rkvenc_drv.c
+index d15121963..4d39c62c0 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc_drv.c
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc_drv.c
+@@ -7,6 +7,7 @@
+  * Copyright (C) 2026 Ross Cawston
+  */
+ 
++#include <linux/dma-mapping.h>
+ #include <linux/delay.h>
+ #include <linux/interrupt.h>
+ #include <linux/iommu.h>
+@@ -287,6 +288,9 @@ static int rkvenc_core_probe(struct platform_device *pdev)
+ 	if (!enc)
+ 		return -ENOMEM;
+ 
++	/* let dma-iommu map whole buffers as one segment (default cap is 64 KiB) */
++	dma_set_max_seg_size(dev, DMA_BIT_MASK(32));
++
+ 	platform_set_drvdata(pdev, enc);
+ 
+ 	/* Get core ID from alias, falling back to DTS property */
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc_iommu.c b/drivers/media/platform/rockchip/rkvenc/rkvenc_iommu.c
+index 1c5eead75..0c935f694 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc_iommu.c
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc_iommu.c
+@@ -184,7 +184,27 @@ rkvenc_dma_import_fd(struct rkvenc_iommu_info *iommu_info,
+ 		goto fail_map;
+ 	}
+ 	buffer->iova = sg_dma_address(sgt->sgl);
+-	buffer->size = sg_dma_len(sgt->sgl);
++	/*
++	 * The mapped IOVA range is contiguous but dma-iommu splits it into
++	 * segments of at most the device max segment size (64 KiB by default).
++	 * Using only the first segment made every buffer look 64 KiB long and
++	 * the register guardrail rejected any address beyond it (e.g. the
++	 * second plane of a NV12 frame). Sum the contiguous segments instead.
++	 */
++	{
++		struct scatterlist *sg;
++		dma_addr_t expect = buffer->iova;
++		size_t total = 0;
++		int i;
++
++		for_each_sgtable_dma_sg(sgt, sg, i) {
++			if (sg_dma_address(sg) != expect)
++				break;
++			total += sg_dma_len(sg);
++			expect += sg_dma_len(sg);
++		}
++		buffer->size = total;
++	}
+ 	buffer->attach = attach;
+ 	buffer->sgt = sgt;
+ 	buffer->dma = dma;
+-- 
+2.34.1
+

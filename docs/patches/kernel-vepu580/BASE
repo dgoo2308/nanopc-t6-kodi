@@ -1,0 +1,4 @@
+kernel base: f2db1ae62539e29fc45d1fb370655d66a2e3b837 (local snapshot, build of 2026-05-17)
+= https://github.com/chewitt/linux 05f7e89ab9731565d8a62e3b5d1ec206485eeb0b (6.19.0 tarball)
++ LibreELEC.tv 7374d38131eef0f8209f29cf5a7ace6d5fb71a53 packages/linux/patches/rockchip/*.patch (187, sorted)
+(verified identical 2026-12-13; see ../SOURCES.md)

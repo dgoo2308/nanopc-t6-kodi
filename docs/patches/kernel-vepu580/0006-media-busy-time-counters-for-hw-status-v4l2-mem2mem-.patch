@@ -1,0 +1,296 @@
+From 29484a0ed0a16faa02ea5078ef78fb589eaf8aa2 Mon Sep 17 00:00:00 2001
+From: dgoo2308 <dgoo2308@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 11:59:09 +0700
+Subject: [PATCH] media: busy-time counters for hw-status (v4l2-mem2mem
+ debugfs, rkvenc load_stats)
+
+v4l2-mem2mem: per m2m device, hardware busy time (job handed to device_run until job_finish),
+finished jobs and open contexts, listed in debugfs v4l2-m2m-stats (one line per device, named
+after the queue device). Covers rkvdec, hantro VPU121 dec / VEPU121 enc, AV1 and RGA2 at once.
+
+rkvenc: per core busy time (start write until done/error IRQ, or timeout), frames and pinned
+sessions in /sys/bus/platform/devices/<core>/load_stats.
+
+Readers take deltas over time to get a busy %.
+---
+ .../platform/rockchip/rkvenc/rkvenc_drv.c     | 27 +++++++
+ .../platform/rockchip/rkvenc/rkvenc_hw.c      |  3 +
+ .../platform/rockchip/rkvenc/rkvenc_hw.h      | 16 ++++
+ .../platform/rockchip/rkvenc/rkvenc_service.c |  1 +
+ drivers/media/v4l2-core/v4l2-mem2mem.c        | 80 +++++++++++++++++++
+ 5 files changed, 127 insertions(+)
+
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc_drv.c b/drivers/media/platform/rockchip/rkvenc/rkvenc_drv.c
+index 1a6e0064b..363c32def 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc_drv.c
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc_drv.c
+@@ -289,6 +289,29 @@ static int rkvenc2_alloc_rcbbuf(struct platform_device *pdev, struct rkvenc_dev
+ }
+ 
+ /* ---- Core probe ---- */
++/*
++ * load_stats: cumulative hardware busy time of this core (ns, including the frame in flight),
++ * finished frames and encode sessions pinned to it. Readers take deltas to get a busy %.
++ */
++static ssize_t load_stats_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct rkvenc_dev *enc = dev_get_drvdata(dev);
++	u64 busy, start;
++	int sessions = 0;
++
++	if (!enc)
++		return -ENODEV;
++	busy = READ_ONCE(enc->stat_busy_ns);
++	start = READ_ONCE(enc->stat_busy_start);
++	if (start)
++		busy += ktime_get_ns() - start;
++	if (enc->queue && enc->core_id >= 0 && enc->core_id < MPP_MAX_CORE_NUM)
++		sessions = atomic_read(&enc->queue->core_sessions[enc->core_id]);
++	return sysfs_emit(buf, "core %d\nbusy_ns %llu\nframes %llu\nsessions %d\nrunning %d\n",
++			  enc->core_id, busy, READ_ONCE(enc->stat_frames), sessions, start ? 1 : 0);
++}
++static DEVICE_ATTR_RO(load_stats);
++
+ static int rkvenc_core_probe(struct platform_device *pdev)
+ {
+ 	int ret;
+@@ -369,6 +392,9 @@ static int rkvenc_core_probe(struct platform_device *pdev)
+ 		set_bit(MPP_DEVICE_RKVENC, &enc->srv->hw_support);
+ 	}
+ 
++	if (device_create_file(dev, &dev_attr_load_stats))
++		dev_warn(dev, "could not create load_stats\n");
++
+ 	dev_info(dev, "rkvenc core %d probe success (hw_id: %08x)\n",
+ 		 enc->core_id, enc->hw_info->hw.hw_id);
+ 	return 0;
+@@ -386,6 +412,7 @@ static int rkvenc_core_remove(struct platform_device *pdev)
+ 	if (!enc)
+ 		return 0;
+ 
++	device_remove_file(&pdev->dev, &dev_attr_load_stats);
+ 	if (enc->ccu) {
+ 		mutex_lock(&enc->ccu->lock);
+ 		list_del_init(&enc->core_link);
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc_hw.c b/drivers/media/platform/rockchip/rkvenc/rkvenc_hw.c
+index 31408221f..8f756c09a 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc_hw.c
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc_hw.c
+@@ -461,6 +461,7 @@ irqreturn_t rkvenc_hw_irq(int irq, void *param)
+ 				goto done;
+ 			}
+ 			cancel_delayed_work(&mpp_task->timeout_work);
++			rkvenc_stat_end(enc);
+ 			set_bit(TASK_STATE_IRQ, &mpp_task->state);
+ 			mpp_task->irq_status = enc->irq_status;
+ 			rkvenc_iommu_dev_deactivate(enc->iommu_info, enc);
+@@ -480,6 +481,7 @@ irqreturn_t rkvenc_hw_irq(int irq, void *param)
+ 		if (mpp_task) {
+ 			if (!test_and_set_bit(TASK_STATE_HANDLE, &mpp_task->state)) {
+ 				cancel_delayed_work(&mpp_task->timeout_work);
++				rkvenc_stat_end(enc);
+ 				set_bit(TASK_STATE_IRQ, &mpp_task->state);
+ 				mpp_task->irq_status = enc->irq_status;
+ 				rkvenc_iommu_dev_deactivate(enc->iommu_info, enc);
+@@ -634,6 +636,7 @@ int rkvenc_hw_run(struct rkvenc_dev *enc, struct rkvenc_mpp_task *mpp_task)
+ 				r->fd, &r->iova, r->len, r->is_dup ? " dup" : "");
+ 	}
+ 
++	WRITE_ONCE(enc->stat_busy_start, ktime_get_ns());
+ 	/* memory barrier before starting HW */
+ 	wmb();
+ 	rkvenc_write(enc, hw->enc_start_base, start_val);
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc_hw.h b/drivers/media/platform/rockchip/rkvenc/rkvenc_hw.h
+index 5a5de0299..416734f50 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc_hw.h
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc_hw.h
+@@ -697,6 +697,11 @@ struct rkvenc_dev {
+ 	int irq;
+ 	u32 irq_status;
+ 
++	/* load statistics (sysfs load_stats): hardware busy time and finished frames */
++	u64 stat_busy_ns;
++	u64 stat_busy_start;	/* 0 = idle */
++	u64 stat_frames;
++
+ 	/* Framework */
+ 	struct rkvenc_service *srv;
+ 	struct rkvenc_taskqueue *queue;
+@@ -871,6 +876,17 @@ void rkvenc_task_timeout_work(struct work_struct *work_s);
+ int rkvenc_hw_probe(struct rkvenc_dev *enc, struct platform_device *pdev);
+ int rkvenc_hw_remove(struct rkvenc_dev *enc);
+ irqreturn_t rkvenc_hw_irq(int irq, void *param);
++
++static inline void rkvenc_stat_end(struct rkvenc_dev *enc)
++{
++	u64 start = READ_ONCE(enc->stat_busy_start);
++
++	if (start) {
++		WRITE_ONCE(enc->stat_busy_ns, enc->stat_busy_ns + ktime_get_ns() - start);
++		WRITE_ONCE(enc->stat_frames, enc->stat_frames + 1);
++		WRITE_ONCE(enc->stat_busy_start, 0);
++	}
++}
+ int rkvenc_hw_run(struct rkvenc_dev *mpp, struct rkvenc_mpp_task *mpp_task);
+ int rkvenc_hw_finish(struct rkvenc_dev *mpp, struct rkvenc_mpp_task *mpp_task);
+ int rkvenc_hw_reset(struct rkvenc_dev *enc);
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc_service.c b/drivers/media/platform/rockchip/rkvenc/rkvenc_service.c
+index 291a265c5..b29012f3d 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc_service.c
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc_service.c
+@@ -666,6 +666,7 @@ void rkvenc_task_worker_default(struct kthread_work *work)
+ 
+ 		rkvenc_err("task %d timeout, reset\n", mpp_task->task_index);
+ 		atomic_inc(&enc->reset_request);
++		rkvenc_stat_end(enc);
+ 
+ 		rkvenc_task_finish(session, mpp_task);
+ 		set_bit(enc->core_id, &queue->core_idle);
+diff --git a/drivers/media/v4l2-core/v4l2-mem2mem.c b/drivers/media/v4l2-core/v4l2-mem2mem.c
+index fec93c1a9..19c9345e0 100644
+--- a/drivers/media/v4l2-core/v4l2-mem2mem.c
++++ b/drivers/media/v4l2-core/v4l2-mem2mem.c
+@@ -9,6 +9,7 @@
+  * Pawel Osciak, <pawel@osciak.com>
+  * Marek Szyprowski, <m.szyprowski@samsung.com>
+  */
++#include <linux/debugfs.h>
+ #include <linux/module.h>
+ #include <linux/sched.h>
+ #include <linux/slab.h>
+@@ -109,8 +110,20 @@ struct v4l2_m2m_dev {
+ 	unsigned long		job_queue_flags;
+ 
+ 	const struct v4l2_m2m_ops *m2m_ops;
++
++	/* load statistics, shown in debugfs v4l2-m2m-stats (protected by job_spinlock) */
++	struct list_head	stats_link;
++	char			stats_name[48];
++	u64			stats_busy_ns;
++	u64			stats_jobs;
++	u64			stats_run_start;	/* 0 = no job on the hardware */
++	atomic_t		stats_ctx;
+ };
+ 
++static LIST_HEAD(m2m_stats_list);
++static DEFINE_MUTEX(m2m_stats_lock);
++static struct dentry *m2m_stats_dentry;
++
+ static struct v4l2_m2m_queue_ctx *get_queue_ctx(struct v4l2_m2m_ctx *m2m_ctx,
+ 						enum v4l2_buf_type type)
+ {
+@@ -272,6 +285,7 @@ static void v4l2_m2m_try_run(struct v4l2_m2m_dev *m2m_dev)
+ 	m2m_dev->curr_ctx = list_first_entry(&m2m_dev->job_queue,
+ 				   struct v4l2_m2m_ctx, queue);
+ 	m2m_dev->curr_ctx->job_flags |= TRANS_RUNNING;
++	m2m_dev->stats_run_start = ktime_get_ns();
+ 	spin_unlock_irqrestore(&m2m_dev->job_spinlock, flags);
+ 
+ 	dprintk("Running job on m2m_ctx: %p\n", m2m_dev->curr_ctx);
+@@ -471,6 +485,11 @@ static bool _v4l2_m2m_job_finish(struct v4l2_m2m_dev *m2m_dev,
+ 		return false;
+ 	}
+ 
++	if (m2m_dev->stats_run_start) {
++		m2m_dev->stats_busy_ns += ktime_get_ns() - m2m_dev->stats_run_start;
++		m2m_dev->stats_jobs++;
++		m2m_dev->stats_run_start = 0;
++	}
+ 	list_del(&m2m_dev->curr_ctx->queue);
+ 	m2m_dev->curr_ctx->job_flags &= ~(TRANS_QUEUED | TRANS_RUNNING);
+ 	wake_up(&m2m_dev->curr_ctx->finished);
+@@ -1201,12 +1220,19 @@ struct v4l2_m2m_dev *v4l2_m2m_init(const struct v4l2_m2m_ops *m2m_ops)
+ 	spin_lock_init(&m2m_dev->job_spinlock);
+ 	INIT_WORK(&m2m_dev->job_work, v4l2_m2m_device_run_work);
+ 
++	mutex_lock(&m2m_stats_lock);
++	list_add_tail(&m2m_dev->stats_link, &m2m_stats_list);
++	mutex_unlock(&m2m_stats_lock);
++
+ 	return m2m_dev;
+ }
+ EXPORT_SYMBOL_GPL(v4l2_m2m_init);
+ 
+ void v4l2_m2m_release(struct v4l2_m2m_dev *m2m_dev)
+ {
++	mutex_lock(&m2m_stats_lock);
++	list_del(&m2m_dev->stats_link);
++	mutex_unlock(&m2m_stats_lock);
+ 	kfree(m2m_dev);
+ }
+ EXPORT_SYMBOL_GPL(v4l2_m2m_release);
+@@ -1251,6 +1277,15 @@ struct v4l2_m2m_ctx *v4l2_m2m_ctx_init(struct v4l2_m2m_dev *m2m_dev,
+ 	}
+ 	m2m_ctx->q_lock = out_q_ctx->q.lock;
+ 
++	/* name the device after the hardware the queues belong to (first context only) */
++	if (!m2m_dev->stats_name[0]) {
++		struct device *qdev = cap_q_ctx->q.dev ? cap_q_ctx->q.dev : out_q_ctx->q.dev;
++
++		if (qdev)
++			strscpy(m2m_dev->stats_name, dev_name(qdev), sizeof(m2m_dev->stats_name));
++	}
++	atomic_inc(&m2m_dev->stats_ctx);
++
+ 	return m2m_ctx;
+ err:
+ 	kfree(m2m_ctx);
+@@ -1266,6 +1301,7 @@ void v4l2_m2m_ctx_release(struct v4l2_m2m_ctx *m2m_ctx)
+ 	vb2_queue_release(&m2m_ctx->cap_q_ctx.q);
+ 	vb2_queue_release(&m2m_ctx->out_q_ctx.q);
+ 
++	atomic_dec(&m2m_ctx->m2m_dev->stats_ctx);
+ 	kfree(m2m_ctx);
+ }
+ EXPORT_SYMBOL_GPL(v4l2_m2m_ctx_release);
+@@ -1622,3 +1658,47 @@ __poll_t v4l2_m2m_fop_poll(struct file *file, poll_table *wait)
+ }
+ EXPORT_SYMBOL_GPL(v4l2_m2m_fop_poll);
+ 
++
++/*
++ * debugfs v4l2-m2m-stats: one line per mem2mem device:
++ *   <device> busy_ns <ns incl. job in flight> jobs <finished jobs> contexts <open contexts> running <0|1>
++ * Readers take deltas over time to get a busy %.
++ */
++static int m2m_stats_show(struct seq_file *m, void *unused)
++{
++	struct v4l2_m2m_dev *d;
++	unsigned long flags;
++
++	mutex_lock(&m2m_stats_lock);
++	list_for_each_entry(d, &m2m_stats_list, stats_link) {
++		u64 busy, jobs, start;
++
++		spin_lock_irqsave(&d->job_spinlock, flags);
++		busy = d->stats_busy_ns;
++		jobs = d->stats_jobs;
++		start = d->stats_run_start;
++		spin_unlock_irqrestore(&d->job_spinlock, flags);
++		if (start)
++			busy += ktime_get_ns() - start;
++		seq_printf(m, "%s busy_ns %llu jobs %llu contexts %d running %d\n",
++			   d->stats_name[0] ? d->stats_name : "unnamed", busy, jobs,
++			   atomic_read(&d->stats_ctx), start ? 1 : 0);
++	}
++	mutex_unlock(&m2m_stats_lock);
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(m2m_stats);
++
++static int __init v4l2_m2m_stats_init(void)
++{
++	m2m_stats_dentry = debugfs_create_file("v4l2-m2m-stats", 0444, NULL, NULL, &m2m_stats_fops);
++	return 0;
++}
++
++static void __exit v4l2_m2m_stats_exit(void)
++{
++	debugfs_remove(m2m_stats_dentry);
++}
++
++module_init(v4l2_m2m_stats_init);
++module_exit(v4l2_m2m_stats_exit);
+-- 
+2.34.1
+

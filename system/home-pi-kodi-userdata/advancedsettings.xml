@@ -1,0 +1,16 @@
+<advancedsettings version="1.0">
+    <loglevel>0</loglevel>
+
+    <cache>
+        <memorysize>20971520</memorysize>
+        <buffermode>1</buffermode>
+        <readfactor>4.0</readfactor>
+    </cache>
+
+    <videolibrary>
+        <backgroundupdate>false</backgroundupdate>
+    </videolibrary>
+
+    <cputempcommand>cat /sys/class/thermal/thermal_zone0/temp | awk '{printf "%d C\n", $1/1000}'</cputempcommand>
+    <gputempcommand>cat /sys/class/thermal/thermal_zone5/temp | awk '{printf "%d C\n", $1/1000}'</gputempcommand>
+</advancedsettings>

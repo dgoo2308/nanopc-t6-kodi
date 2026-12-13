@@ -1,0 +1,26 @@
+diff --git a/mpp/mpp.c b/mpp/mpp.c
+index bc411a4..2b1513d 100644
+--- a/mpp/mpp.c
++++ b/mpp/mpp.c
+@@ -63,10 +63,20 @@ static void *list_wraper_frame(void *arg)
+ static RK_S32 check_frm_task_cnt_cap(MppCodingType coding)
+ {
+     RockchipSocType soc_type = mpp_get_soc_type();
++    RK_U32 force_cnt = 0;
++
++    /* kodi box (mainline 6.19 + rkvenc driver): only ONE VEPU580 core is active
++     * (max_cores=1). The RK3588 dual-core frame-parallel mode (task_cnt=2 + dchs
++     * dual-core sync registers) then has no partner core and corrupts the top MB
++     * rows of P-frames whenever tasks are not back-to-back. Default to a single
++     * task slot; env mpp_enc_frm_task_cnt overrides (set 2 to restore). */
++    mpp_env_get_u32("mpp_enc_frm_task_cnt", &force_cnt, 0);
++    if (force_cnt)
++        return (RK_S32)force_cnt;
+ 
+     if (soc_type == ROCKCHIP_SOC_RK3588 || soc_type == ROCKCHIP_SOC_RK3576) {
+         if (coding == MPP_VIDEO_CodingAVC || coding == MPP_VIDEO_CodingHEVC)
+-            return 2;
++            return 1;   /* was 2: single-core kernel */
+         if (coding == MPP_VIDEO_CodingMJPEG && soc_type == ROCKCHIP_SOC_RK3588)
+             return 4;
+     }

@@ -1,0 +1,27 @@
+From 2fce5665c76a4b896df4a416cc4886ff856e700d Mon Sep 17 00:00:00 2001
+From: kodi <kodi@local>
+Date: Sat, 12 Dec 2026 14:47:24 +0700
+Subject: [PATCH 14/15] hwcontext_v4l2request: report V4L2 NV15 as
+ AV_PIX_FMT_NV15 (exists in ffmpeg-rockchip) instead of YUV420P10
+
+---
+ libavutil/hwcontext_v4l2request.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/libavutil/hwcontext_v4l2request.c b/libavutil/hwcontext_v4l2request.c
+index b6633d9081..5611e23a42 100644
+--- a/libavutil/hwcontext_v4l2request.c
++++ b/libavutil/hwcontext_v4l2request.c
+@@ -70,7 +70,8 @@ static const struct {
+     { V4L2_PIX_FMT_NV12_32L32, AV_PIX_FMT_YUV420P, DRM_FORMAT_NV12, DRM_FORMAT_MOD_ALLWINNER_TILED, 8 },
+ #endif
+ #if defined(V4L2_PIX_FMT_NV15) && defined(DRM_FORMAT_NV15)
+-    { V4L2_PIX_FMT_NV15, AV_PIX_FMT_YUV420P10, DRM_FORMAT_NV15, DRM_FORMAT_MOD_LINEAR, 10 },
++    /* unified build: ffmpeg-rockchip has a real NV15 pixfmt -> scale_rkrga can take it */
++    { V4L2_PIX_FMT_NV15, AV_PIX_FMT_NV15, DRM_FORMAT_NV15, DRM_FORMAT_MOD_LINEAR, 10 },
+ #endif
+     { V4L2_PIX_FMT_NV16, AV_PIX_FMT_NV16, DRM_FORMAT_NV16, DRM_FORMAT_MOD_LINEAR, 8 },
+ #if defined(V4L2_PIX_FMT_NV20) && defined(DRM_FORMAT_NV20)
+-- 
+2.34.1
+

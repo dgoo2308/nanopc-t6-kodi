@@ -1,0 +1,20 @@
+[Unit]
+Description=hw-status: once a second, how busy the video hardware, GPU and CPU are (/run/hw-status/status.json)
+After=multi-user.target gpu-performance.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/hw-status/hw-status.py
+Restart=always
+RestartSec=5
+Nice=10
+# reads /proc, sysfs and debugfs; writes only /run/hw-status
+ProtectSystem=strict
+ReadWritePaths=/run/hw-status
+RuntimeDirectory=hw-status
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target

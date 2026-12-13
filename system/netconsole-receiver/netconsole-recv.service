@@ -1,0 +1,9 @@
+[Unit]
+Description=netconsole receiver (kodi box kernel messages) on udp/6666
+After=network-online.target
+[Service]
+ExecStart=/usr/local/bin/netconsole-recv
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target

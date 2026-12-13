@@ -1,0 +1,255 @@
+From 81c0952ac8fb22148f7c388560097365149a6cbb Mon Sep 17 00:00:00 2001
+From: dgoo2308 <dgoo2308@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 11:35:22 +0700
+Subject: [PATCH 5/5] rkvenc: pin each session to one core; buffer/task trace
+ and error register dump
+
+Dual-core VEPU580 encoding of ONE stream (MPP frame-parallel with the DCHS handshake)
+page-faults core 1 IOMMU at addresses the hardware computes itself (not in any task
+register; all task buffers mapped). Pin every session to the least-loaded core instead
+(pin_sessions=1, default): a stream stays on one core like max_cores=1, separate streams
+use both cores. The dispatcher picks the oldest pending task whose core is idle and
+re-queues itself after a dispatch so both cores fill.
+
+Debug (module param debug): 0x8 traces buffer map/unmap and task run/done per core;
+0x400 dumps the non-zero registers and DCHS ids of a task that ends in error.
+
+Tested 2026-12-13 on 6.19.0-vepu580-dbg+ with max_cores=2: single stream stays on core 0;
+3 concurrent SW-fed streams and 2 concurrent v4l2->RGA3->h264_rkmpp chains spread over
+both cores, 0 page faults, 0 decode errors, 0 streaky frames under 2x 4K decode load.
+---
+ .../platform/rockchip/rkvenc/rkvenc_hw.c      |  9 ++
+ .../platform/rockchip/rkvenc/rkvenc_hw.h      |  3 +
+ .../platform/rockchip/rkvenc/rkvenc_iommu.c   |  9 +-
+ .../platform/rockchip/rkvenc/rkvenc_service.c | 84 ++++++++++++++++++-
+ .../platform/rockchip/rkvenc/rkvenc_task.c    |  1 +
+ 5 files changed, 101 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc_hw.c b/drivers/media/platform/rockchip/rkvenc/rkvenc_hw.c
+index ffa6ab9cf..31408221f 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc_hw.c
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc_hw.c
+@@ -625,6 +625,15 @@ int rkvenc_hw_run(struct rkvenc_dev *enc, struct rkvenc_mpp_task *mpp_task)
+ 	schedule_delayed_work(&mpp_task->timeout_work,
+ 			      msecs_to_jiffies(MPP_WORK_TIMEOUT_DELAY));
+ 
++	if (unlikely(rkvenc_debug & DEBUG_IOMMU)) {
++		struct rkvenc_mem_region *r;
++
++		pr_info("rkvtask run core %d task %px\n", enc->core_id, mpp_task);
++		list_for_each_entry(r, &mpp_task->mem_region_list, reg_link)
++			pr_info("rkvtask   core %d fd %d iova %pad len %#lx%s\n", enc->core_id,
++				r->fd, &r->iova, r->len, r->is_dup ? " dup" : "");
++	}
++
+ 	/* memory barrier before starting HW */
+ 	wmb();
+ 	rkvenc_write(enc, hw->enc_start_base, start_val);
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc_hw.h b/drivers/media/platform/rockchip/rkvenc/rkvenc_hw.h
+index 6392b1184..5a5de0299 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc_hw.h
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc_hw.h
+@@ -394,6 +394,7 @@ struct rkvenc_taskqueue {
+ 	u32 core_count;
+ 	u32 core_id_max;
+ 	unsigned long core_idle;
++	atomic_t core_sessions[MPP_MAX_CORE_NUM];
+ 	unsigned long dev_active_flags;
+ };
+ 
+@@ -604,6 +605,8 @@ struct rkvenc_session {
+ 	/* Session private data */
+ 	void *priv;
+ 
++	/* core this session's tasks run on (-1 = any); see pin_sessions */
++	int core_pin;
+ };
+ 
+ /* ---- Task messages ---- */
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc_iommu.c b/drivers/media/platform/rockchip/rkvenc/rkvenc_iommu.c
+index 0c935f694..851e456f4 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc_iommu.c
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc_iommu.c
+@@ -60,6 +60,8 @@ static void rkvenc_dma_release_buffer(struct kref *ref)
+ 	struct rkvenc_dma_buffer *buffer =
+ 		container_of(ref, struct rkvenc_dma_buffer, ref);
+ 
++	rkvenc_dbg(DEBUG_IOMMU, "rkvbuf unmap iova %pad size %#lx\n",
++		   &buffer->iova, buffer->size);
+ 	buffer->dma->buffer_count--;
+ 	list_move_tail(&buffer->link, &buffer->dma->unused_list);
+ 
+@@ -145,8 +147,11 @@ rkvenc_dma_import_fd(struct rkvenc_iommu_info *iommu_info,
+ 	/* Check whether in dma session */
+ 	buffer = rkvenc_dma_find_buffer_fd(dma, fd);
+ 	if (!IS_ERR_OR_NULL(buffer)) {
+-		if (kref_get_unless_zero(&buffer->ref))
++		if (kref_get_unless_zero(&buffer->ref)) {
++			rkvenc_dbg(DEBUG_IOMMU, "rkvbuf hit fd %d iova %pad ref %d\n",
++				   fd, &buffer->iova, kref_read(&buffer->ref));
+ 			return buffer;
++		}
+ 	}
+ 
+ 	dmabuf = dma_buf_get(fd);
+@@ -214,6 +219,8 @@ rkvenc_dma_import_fd(struct rkvenc_iommu_info *iommu_info,
+ 	if (!static_use)
+ 		kref_get(&buffer->ref);
+ 
++	rkvenc_dbg(DEBUG_IOMMU, "rkvbuf map fd %d iova %pad size %#lx cnt %d\n",
++		   fd, &buffer->iova, buffer->size, dma->buffer_count + 1);
+ 	mutex_lock(&dma->list_mutex);
+ 	dma->buffer_count++;
+ 	if (static_use)
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc_service.c b/drivers/media/platform/rockchip/rkvenc/rkvenc_service.c
+index 0498dbdfc..291a265c5 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc_service.c
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc_service.c
+@@ -50,6 +50,7 @@ static struct rkvenc_session *rkvenc_session_init(void)
+ 	atomic_set(&session->task_count, 0);
+ 	atomic_set(&session->release_request, 0);
+ 
++	session->core_pin = -1;
+ 	return session;
+ }
+ 
+@@ -58,6 +59,9 @@ static void rkvenc_session_deinit(struct rkvenc_session *session)
+ 	if (!session)
+ 		return;
+ 
++	if (session->mpp && session->core_pin >= 0)
++		atomic_dec(&session->mpp->queue->core_sessions[session->core_pin]);
++
+ 	if (session->dma) {
+ 		rkvenc_dma_session_destroy(session->dma);
+ 		session->dma = NULL;
+@@ -71,11 +75,45 @@ static void rkvenc_session_deinit(struct rkvenc_session *session)
+ 	kfree(session);
+ }
+ 
++/*
++ * Run all tasks of one session on one core. MPP drives the two VEPU580 cores frame-parallel
++ * with a hardware handshake (DCHS); spreading one stream over both cores page-faults core 1's
++ * IOMMU on addresses the hardware computes itself (2026-12-13). Pinning keeps each stream on a
++ * single core (as with max_cores=1) while separate streams use both cores.
++ */
++static bool pin_sessions = true;
++module_param(pin_sessions, bool, 0644);
++MODULE_PARM_DESC(pin_sessions, "Run each session on one core (default true)");
++
++static void rkvenc_session_pick_core(struct rkvenc_session *session, struct rkvenc_dev *mpp)
++{
++	struct rkvenc_taskqueue *queue = mpp->queue;
++	int i, best = -1, best_n = INT_MAX;
++
++	for (i = 0; i <= queue->core_id_max && i < MPP_MAX_CORE_NUM; i++) {
++		int n;
++
++		if (!queue->cores[i])
++			continue;
++		n = atomic_read(&queue->core_sessions[i]);
++		if (n < best_n) {
++			best = i;
++			best_n = n;
++		}
++	}
++	if (best >= 0)
++		atomic_inc(&queue->core_sessions[best]);
++	session->core_pin = best;
++	rkvenc_dbg_core("session %d pinned to core %d (%d sessions there before)\n",
++			session->index, best, best_n);
++}
++
+ /* ---- Attach session to encoder device ---- */
+ static int rkvenc_session_attach_device(struct rkvenc_session *session,
+ 					struct rkvenc_dev *mpp)
+ {
+ 	session->mpp = mpp;
++	rkvenc_session_pick_core(session, mpp);
+ 	session->dma = rkvenc_dma_session_create(mpp->dev,
+ 						 mpp->session_max_buffers);
+ 	if (!session->dma) {
+@@ -591,8 +629,29 @@ void rkvenc_task_worker_default(struct kthread_work *work)
+ 		}
+ 
+ 		/* Check for errors */
+-		if (task->irq_status & enc->hw_info->err_mask)
++		if (task->irq_status & enc->hw_info->err_mask) {
+ 			atomic_inc(&enc->reset_request);
++			if (rkvenc_debug & DEBUG_DUMP_ERR_REG) {
++				const struct rkvenc_hw_info *hw = task->hw_info;
++				int c, j;
++
++				pr_err("rkverr core %d task %d irq %08x dchs tx%u rx%u txe%u rxe%u\n",
++				       enc->core_id, mpp_task->task_index, task->irq_status,
++				       task->dchs_id.txid_map, task->dchs_id.rxid_map,
++				       task->dchs_id.txe, task->dchs_id.rxe);
++				for (c = 0; c < hw->reg_class; c++) {
++					u32 *d = task->reg[c].data;
++					u32 n = task->reg[c].size / sizeof(u32);
++
++					if (!d || !task->reg[c].valid)
++						continue;
++					for (j = 0; j < n; j++)
++						if (d[j])
++							pr_err("rkverr   c%d %04x=%08x\n", c,
++							       hw->reg_msg[c].base_s + j * 4, d[j]);
++				}
++			}
++		}
+ 
+ 		rkvenc_task_finish(session, mpp_task);
+ 
+@@ -624,10 +683,25 @@ void rkvenc_task_worker_default(struct kthread_work *work)
+ 		core_id = find_first_bit(&core_idle, queue->core_id_max + 1);
+ 
+ 		if (core_id <= queue->core_id_max && queue->cores[core_id]) {
++			struct rkvenc_mpp_task *t;
++
+ 			mutex_lock(&queue->pending_lock);
+-			pending_task = list_first_entry_or_null(&queue->pending_list,
+-								struct rkvenc_mpp_task,
+-								queue_link);
++			/*
++			 * Oldest pending task whose core is idle. A pinned session only runs on its
++			 * own core; its later tasks are never picked ahead of earlier ones because
++			 * they need the same (busy) core.
++			 */
++			list_for_each_entry(t, &queue->pending_list, queue_link) {
++				s32 want = pin_sessions ? t->session->core_pin : -1;
++
++				if (want < 0 || want > queue->core_id_max || !queue->cores[want])
++					want = core_id;
++				if (test_bit(want, &core_idle)) {
++					pending_task = t;
++					core_id = want;
++					break;
++				}
++			}
+ 			if (pending_task) {
+ 				list_del_init(&pending_task->queue_link);
+ 				clear_bit(core_id, &queue->core_idle);
+@@ -661,6 +735,8 @@ void rkvenc_task_worker_default(struct kthread_work *work)
+ 						  pending_task);
+ 				wake_up(&pending_task->wait);
+ 			}
++			/* another core may be idle with a task waiting for it: go round again */
++			kthread_queue_work(&queue->worker, work);
+ 		}
+ 	}
+ }
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc_task.c b/drivers/media/platform/rockchip/rkvenc/rkvenc_task.c
+index 1522aa736..ac117c6df 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc_task.c
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc_task.c
+@@ -75,6 +75,7 @@ int rkvenc_task_finish(struct rkvenc_session *session,
+ 	struct rkvenc_dev *mpp = rkvenc_get_task_used_device(task, session);
+ 	struct rkvenc_taskqueue *queue = mpp->queue;
+ 
++	rkvenc_dbg(DEBUG_IOMMU, "rkvtask done core %d task %px\n", mpp->core_id, task);
+ 	/* Read status registers back from HW */
+ 	rkvenc_hw_finish(mpp, task);
+ 
+-- 
+2.34.1
+

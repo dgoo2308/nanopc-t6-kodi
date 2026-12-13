@@ -1,0 +1,7 @@
+# Pin the OTHER (currently empty) PCIe NIC (PCI 0004:41:00.0) to a stable name by physical path.
+[Match]
+Path=platform-a41000000.pcie-pci-0004:41:00.0
+
+[Link]
+Name=lan1
+MACAddressPolicy=persistent

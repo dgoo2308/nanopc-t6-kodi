@@ -1,0 +1,191 @@
+diff -ruN -x '*.o' -x '*.ko' -x '*.mod*' -x '*.cmd' -x Module.symvers -x modules.order -x '*.log' -x '*.bak*' -x '*.fixed*' -x '.*' rga-vendor-77168c8d/drivers/video/rockchip/rga3/Makefile rga3-stats/Makefile
+--- a/Makefile	2026-12-13 13:28:35.208281551 +0700
++++ b/Makefile	2026-12-13 11:52:24.783314768 +0700
+@@ -1,15 +1,23 @@
+ # SPDX-License-Identifier: GPL-2.0
++# Out-of-tree feasibility build of the Rockchip vendor multi_rga (rga3) char driver
+ 
+-ifeq ($(shell expr $(VERSION) \* 100 + $(PATCHLEVEL) \< 610), 1)
+-    SRC_PATH := $(if $(patsubst /%,,$(src)),$(srctree)/$(src),$(src))
+-else
+-    SRC_PATH := $(src)
+-endif
+-
+-ccflags-y += -I$(SRC_PATH)/include
+-
+-rga3-y	:= rga_drv.o rga_common.o rga3_reg_info.o rga_iommu.o rga_dma_buf.o rga_job.o rga_hw_config.o rga2_reg_info.o rga_policy.o rga_mm.o
+-rga3-$(CONFIG_ROCKCHIP_RGA_ASYNC) += rga_fence.o
+-rga3-$(CONFIG_ROCKCHIP_RGA_DEBUGGER) += rga_debugger.o
++KDIR ?= /home/pi/kodi-build/out-vepu580
++PWD  := $(shell pwd)
+ 
+-obj-$(CONFIG_ROCKCHIP_MULTI_RGA)	+= rga3.o
++ccflags-y += -I$(src)/include
++ccflags-y += -DCONFIG_ROCKCHIP_MULTI_RGA
++ccflags-y += -DCONFIG_ROCKCHIP_RGA_ASYNC
++ccflags-y += -DCONFIG_ROCKCHIP_RGA_DEBUGGER
++ccflags-y += -DCONFIG_ROCKCHIP_RGA_PROC_FS
++
++rga3-y := rga_drv.o rga_common.o rga3_reg_info.o rga_iommu.o rga_dma_buf.o \
++          rga_job.o rga_hw_config.o rga2_reg_info.o rga_policy.o rga_mm.o \
++          rga_fence.o rga_debugger.o
++
++obj-m += rga3.o
++
++all:
++	$(MAKE) -C $(KDIR) M=$(PWD) modules
++
++clean:
++	$(MAKE) -C $(KDIR) M=$(PWD) clean
+diff -ruN -x '*.o' -x '*.ko' -x '*.mod*' -x '*.cmd' -x Module.symvers -x modules.order -x '*.log' -x '*.bak*' -x '*.fixed*' -x '.*' rga-vendor-77168c8d/drivers/video/rockchip/rga3/rga_drv.c rga3-stats/rga_drv.c
+--- a/rga_drv.c	2026-12-13 13:28:35.208620748 +0700
++++ b/rga_drv.c	2026-09-29 21:35:24.160887159 +0700
+@@ -406,9 +406,7 @@
+ static void rga_init_timer(void)
+ {
+ 	kt = ktime_set(0, RGA_TIMER_INTERVAL_NS);
+-	hrtimer_init(&timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+-
+-	timer.function = hrtimer_handler;
++	hrtimer_setup(&timer, hrtimer_handler, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+ 
+ 	hrtimer_start(&timer, kt, HRTIMER_MODE_REL);
+ }
+@@ -1762,6 +1760,6 @@
+ MODULE_DESCRIPTION("Driver for rga device");
+ MODULE_LICENSE("GPL");
+ #ifdef MODULE_IMPORT_NS
+-MODULE_IMPORT_NS(DMA_BUF);
+-MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
++MODULE_IMPORT_NS("DMA_BUF");
++MODULE_IMPORT_NS("VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver");
+ #endif
+diff -ruN -x '*.o' -x '*.ko' -x '*.mod*' -x '*.cmd' -x Module.symvers -x modules.order -x '*.log' -x '*.bak*' -x '*.fixed*' -x '.*' rga-vendor-77168c8d/drivers/video/rockchip/rga3/rga_iommu.c rga3-stats/rga_iommu.c
+--- a/rga_iommu.c	2026-12-13 13:28:35.208620748 +0700
++++ b/rga_iommu.c	2026-12-12 14:34:16.103490401 +0700
+@@ -338,9 +338,14 @@
+ 			if (main_iommu == NULL) {
+ 				main_iommu = scheduler->iommu_info;
+ 				main_iommu_index = i;
+-				iommu_set_fault_handler(main_iommu->domain,
+-							rga_iommu_intr_fault_handler,
+-							(void *)scheduler);
++				/*
++				 * 6.19 port: iommu_set_fault_handler() WARN_ONs and no-ops on a
++				 * DMA-API (iova-cookie) default domain, which is what we get from
++				 * the mainline rockchip-iommu. Faults are still logged by
++				 * rk_iommu's report path; a faulting job then times out instead
++				 * of failing fast.
++				 */
++				(void)rga_iommu_intr_fault_handler;
+ 			} else {
+ 				scheduler->iommu_info->domain = main_iommu->domain;
+ 				scheduler->iommu_info->default_dev = main_iommu->default_dev;
+diff -ruN -x '*.o' -x '*.ko' -x '*.mod*' -x '*.cmd' -x Module.symvers -x modules.order -x '*.log' -x '*.bak*' -x '*.fixed*' -x '.*' rga-vendor-77168c8d/drivers/video/rockchip/rga3/rga_mm.c rga3-stats/rga_mm.c
+--- a/rga_mm.c	2026-12-13 13:28:35.208620748 +0700
++++ b/rga_mm.c	2026-09-29 21:53:44.205480030 +0700
+@@ -210,15 +210,7 @@
+ 	int ret = 0;
+ 	int i;
+ 	struct vm_area_struct *vma;
+-	spinlock_t *ptl;
+-	pte_t *pte;
+-	pgd_t *pgd;
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+-	p4d_t *p4d;
+-#endif
+-	pud_t *pud;
+-	pmd_t *pmd;
+-	unsigned long pfn;
++	struct follow_pfnmap_args args;
+ 
+ 	for (i = 0; i < pageCount; i++) {
+ 		vma = find_vma(current_mm, (Memory + i) << PAGE_SHIFT);
+@@ -228,52 +220,17 @@
+ 			break;
+ 		}
+ 
+-		pgd = pgd_offset(current_mm, (Memory + i) << PAGE_SHIFT);
+-		if (pgd_none(*pgd) || unlikely(pgd_bad(*pgd))) {
+-			rga_err("page[%d] failed to get pgd\n", i);
++		/* mainline >=6.12: exported pfnmap walker replaces the
++		 * non-exported __pte_offset_map_lock() page-table walk. */
++		args.vma = vma;
++		args.address = (Memory + i) << PAGE_SHIFT;
++		if (follow_pfnmap_start(&args)) {
++			rga_err("page[%d] failed to get pfn\n", i);
+ 			ret = RGA_OUT_OF_RESOURCES;
+ 			break;
+ 		}
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+-		/*
+-		 * In the four-level page table,
+-		 * it will do nothing and return pgd.
+-		 */
+-		p4d = p4d_offset(pgd, (Memory + i) << PAGE_SHIFT);
+-		if (p4d_none(*p4d) || unlikely(p4d_bad(*p4d))) {
+-			rga_err("page[%d] failed to get p4d\n", i);
+-			ret = RGA_OUT_OF_RESOURCES;
+-			break;
+-		}
+-
+-		pud = pud_offset(p4d, (Memory + i) << PAGE_SHIFT);
+-#else
+-		pud = pud_offset(pgd, (Memory + i) << PAGE_SHIFT);
+-#endif
+-
+-		if (pud_none(*pud) || unlikely(pud_bad(*pud))) {
+-			rga_err("page[%d] failed to get pud\n", i);
+-			ret = RGA_OUT_OF_RESOURCES;
+-			break;
+-		}
+-		pmd = pmd_offset(pud, (Memory + i) << PAGE_SHIFT);
+-		if (pmd_none(*pmd) || unlikely(pmd_bad(*pmd))) {
+-			rga_err("page[%d] failed to get pmd\n", i);
+-			ret = RGA_OUT_OF_RESOURCES;
+-			break;
+-		}
+-		pte = pte_offset_map_lock(current_mm, pmd,
+-					  (Memory + i) << PAGE_SHIFT, &ptl);
+-		if (pte_none(*pte)) {
+-			rga_err("page[%d] failed to get pte\n", i);
+-			pte_unmap_unlock(pte, ptl);
+-			ret = RGA_OUT_OF_RESOURCES;
+-			break;
+-		}
+-
+-		pfn = pte_pfn(*pte);
+-		pages[i] = pfn_to_page(pfn);
+-		pte_unmap_unlock(pte, ptl);
++		pages[i] = pfn_to_page(args.pfn);
++		follow_pfnmap_end(&args);
+ 	}
+ 
+ 	if (ret == RGA_OUT_OF_RESOURCES && i > 0)
+diff -ruN -x '*.o' -x '*.ko' -x '*.mod*' -x '*.cmd' -x Module.symvers -x modules.order -x '*.log' -x '*.bak*' -x '*.fixed*' -x '.*' rga-vendor-77168c8d/drivers/video/rockchip/rga3/rga_policy.c rga3-stats/rga_policy.c
+--- a/rga_policy.c	2026-12-13 13:28:35.208620748 +0700
++++ b/rga_policy.c	2026-12-13 12:17:52.633231519 +0700
+@@ -198,6 +198,23 @@
+ 
+ 	bit_stride = pixel_stride * w_stride;
+ 
++	/*
++	 * 10-bit semi-planar (NV15/NV20): the RGA3 programs vir_w as a BYTE stride for these
++	 * (rga3_reg_info.c: pixel_width 1), and callers pass the decoder's byte pitch
++	 * (ALIGN(width, 64) * 10 / 8). Check it as bytes, not as 10-bit pixels, or valid
++	 * pitches such as 2400 (1920 wide) and 1840 (1440 wide) are rejected (2026-12-13).
++	 */
++	switch (format) {
++	case RGA_FORMAT_YCbCr_420_SP_10B:
++	case RGA_FORMAT_YCrCb_420_SP_10B:
++	case RGA_FORMAT_YCbCr_422_SP_10B:
++	case RGA_FORMAT_YCrCb_422_SP_10B:
++		bit_stride = 8 * w_stride;
++		break;
++	default:
++		break;
++	}
++
+ 	if (bit_stride % (byte_stride_align * 8) == 0)
+ 		return true;
+ 

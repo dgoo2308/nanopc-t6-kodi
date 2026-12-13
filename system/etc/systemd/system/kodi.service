@@ -1,0 +1,25 @@
+[Unit]
+Description=Kodi standalone (GBM/DRM)
+After=systemd-user-sessions.service network-online.target sound.target var-media-lacie.mount
+Wants=network-online.target
+Conflicts=lightdm.service getty@tty1.service
+StartLimitBurst=5
+StartLimitIntervalSec=60
+
+[Service]
+User=pi
+Group=pi
+PAMName=login
+Type=simple
+TTYPath=/dev/tty1
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+ExecStart=/usr/local/lib/kodi/kodi-gbm --standalone --windowing=gbm --audio-backend=alsa
+SuccessExitStatus=0 64 65 66
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

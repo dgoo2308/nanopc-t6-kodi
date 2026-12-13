@@ -1,0 +1,8 @@
+# Pin the CABLED PCIe NIC (PCI 0002:21:00.0) to a stable name by physical path.
+# Fixes eth0/eth1 probe-order swap after the mainline DTB dropped the ethernet aliases.
+[Match]
+Path=platform-a40800000.pcie-pci-0002:21:00.0
+
+[Link]
+Name=lan0
+MACAddressPolicy=persistent

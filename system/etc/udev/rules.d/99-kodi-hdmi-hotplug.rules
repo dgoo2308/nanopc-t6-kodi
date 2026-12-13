@@ -1,0 +1,2 @@
+# Restart kodi when HDMI-A-1 hot-plugs back to connected.
+ACTION=="change", SUBSYSTEM=="drm", KERNEL=="card0", ENV{HOTPLUG}=="1", RUN+="/usr/local/bin/kodi-hdmi-hotplug"

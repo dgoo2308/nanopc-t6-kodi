@@ -1,0 +1,36 @@
+--- a/rga_policy.c	2026-09-29 21:32:31.591473307 +0700
++++ b/rga_policy.c	2026-12-13 12:17:52.633231519 +0700
+@@ -198,6 +198,23 @@
+ 
+ 	bit_stride = pixel_stride * w_stride;
+ 
++	/*
++	 * 10-bit semi-planar (NV15/NV20): the RGA3 programs vir_w as a BYTE stride for these
++	 * (rga3_reg_info.c: pixel_width 1), and callers pass the decoder's byte pitch
++	 * (ALIGN(width, 64) * 10 / 8). Check it as bytes, not as 10-bit pixels, or valid
++	 * pitches such as 2400 (1920 wide) and 1840 (1440 wide) are rejected (2026-12-13).
++	 */
++	switch (format) {
++	case RGA_FORMAT_YCbCr_420_SP_10B:
++	case RGA_FORMAT_YCrCb_420_SP_10B:
++	case RGA_FORMAT_YCbCr_422_SP_10B:
++	case RGA_FORMAT_YCrCb_422_SP_10B:
++		bit_stride = 8 * w_stride;
++		break;
++	default:
++		break;
++	}
++
+ 	if (bit_stride % (byte_stride_align * 8) == 0)
+ 		return true;
+ 
+--- a/Makefile	2026-09-29 21:33:39.835487880 +0700
++++ b/Makefile	2026-12-13 11:52:24.783314768 +0700
+@@ -8,6 +8,7 @@
+ ccflags-y += -DCONFIG_ROCKCHIP_MULTI_RGA
+ ccflags-y += -DCONFIG_ROCKCHIP_RGA_ASYNC
+ ccflags-y += -DCONFIG_ROCKCHIP_RGA_DEBUGGER
++ccflags-y += -DCONFIG_ROCKCHIP_RGA_PROC_FS
+ 
+ rga3-y := rga_drv.o rga_common.o rga3_reg_info.o rga_iommu.o rga_dma_buf.o \
+           rga_job.o rga_hw_config.o rga2_reg_info.o rga_policy.o rga_mm.o \

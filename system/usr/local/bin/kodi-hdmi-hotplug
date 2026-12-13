@@ -1,0 +1,41 @@
+#!/bin/bash
+# Invoked by udev on DRM connector change events.
+# Restarts kodi.service when HDMI-A-1 transitions to "connected".
+# Debounced (15s) to avoid restart storms from chatty hotplug.
+
+set -u
+STATUS_FILE=/sys/class/drm/card0-HDMI-A-1/status
+LAST_RUN_FILE=/run/kodi-hdmi-hotplug.last
+DEBOUNCE_SECS=15
+TAG=kodi-hdmi-hotplug
+
+log() { logger -t "$TAG" -- "$*"; }
+
+[[ -r $STATUS_FILE ]] || { log "no status file"; exit 0; }
+status=$(<"$STATUS_FILE")
+if [[ $status != connected ]]; then
+    log "status=$status (not connected); ignoring"
+    exit 0
+fi
+
+# Only recover a RUNNING kodi. When kodi is off (it quits on TV standby), leave it off:
+# starting it is kodi-cec-wake's job when the TV really turns on. An LG in standby pulses
+# hotplug now and then, which used to start kodi with the TV off (2026-12-13).
+if ! systemctl is-active --quiet kodi; then
+    log "HDMI connected but kodi is off (TV-standby rule); leaving it off"
+    exit 0
+fi
+
+now=$(date +%s)
+if [[ -r $LAST_RUN_FILE ]]; then
+    last=$(<"$LAST_RUN_FILE")
+    delta=$((now - last))
+    if (( delta < DEBOUNCE_SECS )); then
+        log "debounced (last restart ${delta}s ago)"
+        exit 0
+    fi
+fi
+echo "$now" >"$LAST_RUN_FILE"
+
+log "HDMI connected — restarting kodi"
+systemctl try-restart --no-block kodi

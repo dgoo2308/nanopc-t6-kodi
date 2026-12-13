@@ -1,0 +1,16 @@
+#!/bin/bash
+# Send kernel messages to a log server (udp/6666) so a hard lockup leaves a backtrace off-box.
+# Settings in /etc/default/netconsole-setup: NETCONSOLE_HOST=<log server IP> (required), NETCONSOLE_PORT, NETCONSOLE_DEV.
+set -e
+[ -f /etc/default/netconsole-setup ] && . /etc/default/netconsole-setup
+DEV=${NETCONSOLE_DEV:-lan0}; DST_IP=${NETCONSOLE_HOST:?set NETCONSOLE_HOST in /etc/default/netconsole-setup}; DST_PORT=${NETCONSOLE_PORT:-6666}; GW=$(ip -4 route show default dev $DEV | awk '{print $3; exit}')
+ping -c1 -W2 "$GW" >/dev/null 2>&1 || true
+MAC=$(ip neigh show "$GW" dev $DEV | awk '{print $3; exit}')
+[ -n "$MAC" ] || { echo "no MAC for gateway $GW"; exit 1; }
+modprobe netconsole
+mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
+T=/sys/kernel/config/netconsole/logserver
+[ -d $T ] && echo 0 > $T/enabled || mkdir $T
+echo $DEV > $T/dev_name; echo $DST_IP > $T/remote_ip; echo $DST_PORT > $T/remote_port; echo $MAC > $T/remote_mac
+echo 1 > $T/enabled
+echo "netconsole: $(uname -r) on $DEV via $GW ($MAC) -> $DST_IP:$DST_PORT" > /dev/kmsg

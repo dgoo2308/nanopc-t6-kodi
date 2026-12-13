@@ -1,0 +1,102 @@
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
+index 51e77faf19..ce9ae381c9 100644
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
+@@ -294,8 +294,23 @@ bool CDVDVideoCodecDRMPRIME::Open(CDVDStreamInfo& hints, CDVDCodecOptions& optio
+     return false;
+ 
+   m_hints = hints;
++  m_options = options;
+ 
+   const AVCodecHWConfig* pConfig = FindHWConfig(pCodec);
++  if (!pConfig)
++  {
++    // No DRM_PRIME hw config for this codec: a pure software decode would land in
++    // CVideoBufferDMA (fourcc YU12), which no VOP2 plane can scan out and which the
++    // GLES renderer cannot shade (the buffer reports AV_PIX_FMT_DRM_PRIME). Refuse so
++    // CDVDFactoryCodec falls back to CDVDVideoCodecFFmpeg (sysmem yuv420p ->
++    // LinuxRendererGLES YV12 shader), the normal software path.
++    CLog::Log(LOGINFO,
++              "CDVDVideoCodecDRMPRIME::{} - no DRM_PRIME hw config for {}, leaving software "
++              "decode to CDVDVideoCodecFFmpeg",
++              __FUNCTION__, pCodec->name);
++    avcodec_free_context(&m_pCodecContext);
++    return false;
++  }
+   if (pConfig && (pConfig->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX))
+   {
+     const char* type = av_hwdevice_get_type_name(pConfig->device_type);
+@@ -353,6 +368,12 @@ bool CDVDVideoCodecDRMPRIME::Open(CDVDStreamInfo& hints, CDVDCodecOptions& optio
+   m_pCodecContext->time_base.num = 1;
+   m_pCodecContext->time_base.den = DVD_TIME_BASE;
+   m_pCodecContext->thread_count = CServiceBroker::GetCPUInfo()->GetCPUCount();
++  // Give the rkmpp (ffmpeg-rockchip) decoder extra output buffers. Kodi
++  // otherwise leaves this at 0, so the MPP buffer group is only
++  // decoder_pool+10, which the panfork NV15 zero-copy render pipeline
++  // periodically starves (OutputPicture timeout -> brief decode-error
++  // burst). rkmppdec adds this to the buffer-group limit.
++  m_pCodecContext->extra_hw_frames = 6;
+ 
+   if (hints.extradata)
+   {
+@@ -456,27 +477,21 @@ void CDVDVideoCodecDRMPRIME::Reset()
+   if (!m_pCodecContext)
+     return;
+ 
+-  Drain();
++  // The ffmpeg-rockchip rkmpp decoder does not recover from
++  // avcodec_flush_buffers() on some HEVC streams: after a flush it loses the
++  // active parameter sets and then floods AVERROR_INVALIDDATA. This is hit on
++  // every A/V resync (not just seeks), causing periodic playback break-up.
++  // Fully recreate the decoder instead, which is equivalent to a clean cold
++  // start (proven to decode these streams correctly). Frames already handed to
++  // the renderer are reference counted, so they stay valid across the reopen.
++  CLog::Log(LOGDEBUG, "CDVDVideoCodecDRMPRIME::{} - recreating decoder", __FUNCTION__);
+ 
+-  do
+-  {
+-    int ret = avcodec_receive_frame(m_pCodecContext, m_pFrame);
+-    if (ret == AVERROR_EOF)
+-      break;
+-    else if (ret)
+-    {
+-      char err[AV_ERROR_MAX_STRING_SIZE] = {};
+-      av_strerror(ret, err, AV_ERROR_MAX_STRING_SIZE);
+-      CLog::Log(LOGERROR, "CDVDVideoCodecDRMPRIME::{} - receive frame failed: {} ({})",
+-                __FUNCTION__, err, ret);
+-      break;
+-    }
+-    else
+-      av_frame_unref(m_pFrame);
+-  } while (true);
++  avcodec_free_context(&m_pCodecContext);
+ 
+-  CLog::Log(LOGDEBUG, "CDVDVideoCodecDRMPRIME::{} - flush buffers", __FUNCTION__);
+-  avcodec_flush_buffers(m_pCodecContext);
++  CDVDStreamInfo hints = m_hints;
++  if (!Open(hints, m_options))
++    CLog::Log(LOGERROR, "CDVDVideoCodecDRMPRIME::{} - failed to reopen decoder",
++              __FUNCTION__);
+ }
+ 
+ void CDVDVideoCodecDRMPRIME::Drain()
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.h b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.h
+index db49d165e7..64bba718f1 100644
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.h
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.h
+@@ -9,6 +9,7 @@
+ #pragma once
+ 
+ #include "cores/VideoPlayer/Buffers/VideoBuffer.h"
++#include "cores/VideoPlayer/DVDCodecs/DVDCodecs.h"
+ #include "cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodec.h"
+ #include "cores/VideoPlayer/DVDStreamInfo.h"
+ 
+@@ -41,6 +42,7 @@ protected:
+   std::string m_name;
+   int m_codecControlFlags = 0;
+   CDVDStreamInfo m_hints;
++  CDVDCodecOptions m_options;
+   double m_DAR = 1.0;
+   AVCodecContext* m_pCodecContext = nullptr;
+   AVFrame* m_pFrame = nullptr;

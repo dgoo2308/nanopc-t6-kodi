@@ -1,0 +1,11 @@
+[Unit]
+Description=Start Kodi when the TV comes out of standby (CEC)
+After=kodi.service
+
+[Service]
+ExecStart=/usr/local/bin/kodi-cec-wake
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,5 @@
+[Unit]
+Description=netconsole heartbeat line
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'echo "netconsole heartbeat up $(cut -d. -f1 /proc/uptime)s load $(cut -d" " -f1-3 /proc/loadavg)" > /dev/kmsg'

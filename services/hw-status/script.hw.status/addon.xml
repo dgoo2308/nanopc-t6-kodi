@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<addon id="script.hw.status" name="Hardware Status" version="1.0.0" provider-name="kodi-mediacenter">
+  <requires>
+    <import addon="xbmc.python" version="3.0.0"/>
+  </requires>
+  <extension point="xbmc.python.script" library="default.py">
+    <provides>executable</provides>
+  </extension>
+  <extension point="xbmc.addon.metadata">
+    <summary lang="en_GB">Live load of the video decoders, encoders, scalers, GPU and CPU</summary>
+    <description lang="en_GB">Overlay (also over a playing video) showing how busy each hardware block is and who uses it: Kodi's decoder, kodi-stream transcodes, GPU, CPU and temperatures. Reads /run/hw-status/status.json from hw-status.service. Back closes it.</description>
+    <platform>all</platform>
+  </extension>
+</addon>

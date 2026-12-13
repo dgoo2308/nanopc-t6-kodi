@@ -1,0 +1,12 @@
+[Unit]
+Description=netconsole: kernel messages to a log server (udp/6666, /etc/default/netconsole-setup)
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/lib/modules/%v/kernel/drivers/net/netconsole.ko
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/sbin/modprobe -q netconsole
+ExecStart=/usr/local/bin/netconsole-setup
+[Install]
+WantedBy=multi-user.target

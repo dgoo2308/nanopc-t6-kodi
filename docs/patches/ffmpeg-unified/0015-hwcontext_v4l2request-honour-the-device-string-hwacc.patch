@@ -1,0 +1,78 @@
+From 21b005d8dcd25ada35b3bc6d8af47982efe4aecb Mon Sep 17 00:00:00 2001
+From: dannyg-sys <dannyg-sys@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 13:27:32 +0700
+Subject: [PATCH 15/15] hwcontext_v4l2request: honour the device string
+ (-hwaccel_device /dev/mediaN) to pick the decoder
+
+Upstream leaves this a TODO and always auto-detects the first capable media device (VPU121 for
+H.264 on RK3588). kodi-stream uses it to steer H.264 to rkvdec when VPU121 is busy.
+---
+ libavutil/hwcontext_v4l2request.c | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/libavutil/hwcontext_v4l2request.c b/libavutil/hwcontext_v4l2request.c
+index 5611e23a42..02c413e3d9 100644
+--- a/libavutil/hwcontext_v4l2request.c
++++ b/libavutil/hwcontext_v4l2request.c
+@@ -24,11 +24,13 @@
+ #include <sys/ioctl.h>
+ #include <sys/mman.h>
+ #include <unistd.h>
++#include <string.h>
+ 
+ #include <drm_fourcc.h>
+ #include <libudev.h>
+ 
+ #include "avassert.h"
++#include "avstring.h"
+ #include "hwcontext_drm.h"
+ #include "hwcontext_internal.h"
+ #include "hwcontext_v4l2request_internal.h"
+@@ -44,6 +46,9 @@ typedef struct V4L2RequestVideoDecoder {
+ typedef struct V4L2RequestDeviceContext {
+     V4L2RequestVideoDecoder *decoders;
+     int nb_decoders;
++    /* media device node requested with -hwaccel_device / -init_hw_device (e.g. /dev/media0);
++     * empty = auto-detect the first capable decoder */
++    char media_path[64];
+ } V4L2RequestDeviceContext;
+ 
+ typedef struct V4L2RequestFramesContext {
+@@ -213,6 +218,9 @@ static int v4l2request_device_create(AVHWDeviceContext *hwdev, const char *devic
+ 
+     hwctx->decoders = NULL;
+     hwctx->nb_decoders = 0;
++    hwctx->media_path[0] = 0;
++    if (device && *device)
++        av_strlcpy(hwctx->media_path, device, sizeof(hwctx->media_path));
+ 
+     // TODO: enumerate V4L2 Request API capable video decoders
+     //       and fill hwctx->decoders and hwctx->nb_decoders,
+@@ -661,6 +669,8 @@ static int v4l2request_probe_media_devices(AVHWFramesContext *hwfc,
+     struct udev_list_entry *devices;
+     struct udev_list_entry *entry;
+     struct udev_device *device;
++    V4L2RequestDeviceContext *dctx = hwfc->device_ctx ? hwfc->device_ctx->hwctx : NULL;
++    const char *want = dctx ? dctx->media_path : NULL;
+     int ret;
+ 
+     enumerate = udev_enumerate_new(udev);
+@@ -681,6 +691,15 @@ static int v4l2request_probe_media_devices(AVHWFramesContext *hwfc,
+         if (!device)
+             continue;
+ 
++        // Only the requested media device, when one was given
++        if (want && *want) {
++            const char *node = udev_device_get_devnode(device);
++            if (!node || strcmp(node, want)) {
++                udev_device_unref(device);
++                continue;
++            }
++        }
++
+         // Probe media device for a capable video device
+         ret = v4l2request_probe_media_device(hwfc, device, pixelformat, buffersize);
+         udev_device_unref(device);
+-- 
+2.34.1
+
