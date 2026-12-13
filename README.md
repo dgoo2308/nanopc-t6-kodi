@@ -41,6 +41,29 @@ CPU 27 % and 47 °C. The memory card shows the real limit: the 4K decodes hold 1
 (Kodi 338 MB, the streams 494 and 365 MB) and only 262 MB of the 1 GB reserved video memory (CMA) is
 left, so two 4K streams next to a 4K film in Kodi is the maximum (`max_4k_streams_with_kodi_4k`).*
 
+## Drivers: mainline or not
+
+The kernel is chewitt's 6.19 plus LibreELEC's 187 Rockchip patches. Those patches are of two kinds:
+**FROMGIT** (accepted by the maintainers, lands in the next release, 6.20) and **FROMLIST** (submitted,
+still under review). Everything Kodi needs for playback runs on upstream drivers. Only the two streaming
+blocks (encoder, scaler) depend on drivers outside the kernel tree, and those are the ones maintained here.
+
+| Block | Interface | Driver | Status |
+|---|---|---|---|
+| **Display**: VOP2 + HDMI (dw-hdmi-qp) | DRM/KMS `/dev/dri/card0` | `rockchipdrm` | **Mainline**, plus FROMGIT 6.20 VOP2/AFBC/HDMI fixes and FROMLIST colour-format work (YUV422 output, 10/12-bit YUV, colour-format property: the 4K colour fix) |
+| **rkvdec** (HEVC/H.264/VP9, 4K 10-bit) | V4L2 stateless `/dev/video1` | `rkvdec` | Driver mainline (older chips); **RK3588 support (VDPU381) is FROMGIT 6.20**, Detlev Casanova (Collabora). Hence the `detlev` patch in ffmpeg |
+| **VPU121** (H.264 1080p, MPEG-2, VP8) | V4L2 stateless `/dev/video2` | `hantro` | **Mainline** |
+| **AV1 decoder** (VPU981) | V4L2 stateless `/dev/video4` | `hantro`/verisilicon | **Mainline**, plus FROMGIT/FROMLIST AV1 fixes |
+| **GPU** Mali-G610 | DRM `/dev/dri/renderD128` | `panthor` + Mesa 25.0.7 | **Mainline** (kernel and Mesa), plus our Mesa fix for software-decoded video textures |
+| **CEC** | `/dev/cec0` | dw-hdmi-qp CEC | **Mainline** |
+| **VEPU580** (H.264/HEVC encode) | `/dev/mpp_service` | rcawston's driver + our fixes, mimics the vendor MPP interface | **Out-of-tree**: mainline has no driver for this encoder |
+| **RGA3** (scaling, 10-bit → 8-bit) | `/dev/rga` | Rockchip vendor driver ported to 6.19 | **Out-of-tree**: mainline only drives the older RGA2 (`/dev/video0`, unused) |
+| VEPU121 (Hantro encoder) | V4L2 `/dev/video3` | `hantro` | Mainline, JPEG only; unused |
+
+The decoders are stateless: ffmpeg (v4l2request) parses the bitstream and hands the hardware one frame
+at a time; the decoded picture lands in a DMA buffer that Kodi puts straight on a display plane, without a
+copy and without the GPU.
+
 ## Where things are
 
 | Path | What |
