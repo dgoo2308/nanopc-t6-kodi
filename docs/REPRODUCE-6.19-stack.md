@@ -54,12 +54,9 @@ Nothing for jammy/arm64 ships them.
 - Disable the image's panfork Mesa: rename `/etc/ld.so.conf.d/0-panfrost.conf` → `.disabled-mesaswap`, `ldconfig`.
   Check: Kodi's log says `GL_RENDERER = Mali-G610 (Panfrost)`, `OpenGL ES 3.1 Mesa 25.0.7`.
 
-## 3. ffmpeg: ONE build for Kodi and kodi-stream → `/opt/ffmpeg-unified`
-Since 2026-12-13 the box has a single ffmpeg. It is ffmpeg-rockchip `8.1` `f66f2f8046` +
-`patches/ffmpeg-unified/0001…0016`:
-- LibreELEC `libreelec`, `v4l2-request`, `v4l2-drmprime`, `detlev` (conflicts resolved) and `postproc` (0016:
-  brings back libpostproc, which FFmpeg 8 removed and Kodi needs);
-- a configure fix, NV15 reporting, and `-hwaccel_device /dev/mediaN` decoder selection.
+## 3. ffmpeg → `/opt/ffmpeg-unified` (one build for Kodi and kodi-stream)
+ffmpeg-rockchip `8.1` `f66f2f8046` + `patches/ffmpeg-unified/0001…0016`. What each patch solves:
+[`patches/README.md`](patches/README.md#ffmpeg-unified-what-each-patch-solves).
 
 It provides:
 - `libav*.so.62`, `libpostproc.so.59`: the exact versions Kodi master pins in `FindFFMPEG.cmake`;
@@ -75,26 +72,17 @@ Build script: [`scripts/build-ffmpeg-unified.sh`](scripts/build-ffmpeg-unified.s
 --extra-cflags=-I<kernel>/hdr-install/include
 --extra-ldflags='-Wl,-rpath,/opt/ffmpeg-unified/lib:/opt/rkmpp/lib'
 ```
-Needs `libx264-dev` (apt) and `PKG_CONFIG_PATH=/opt/rkmpp/lib/pkgconfig`. `--disable-v4l2_m2m` stops Kodi
-from picking the stateful `hevc_v4l2m2m` wrapper.
+- Needs `libx264-dev` (apt) and `PKG_CONFIG_PATH=/opt/rkmpp/lib/pkgconfig`.
+- `-I<kernel>/hdr-install/include` (`make headers_install` of the 6.19 tree): jammy's kernel headers lack the
+  HEVC stateless controls, and without them configure silently drops HEVC v4l2request.
+- `--disable-v4l2_m2m` stops Kodi from picking the stateful `hevc_v4l2m2m` wrapper (rkvdec is stateless).
 
-The system loader finds it through [`/etc/ld.so.conf.d/00-ffmpeg-unified.conf`](../system/etc/ld.so.conf.d/00-ffmpeg-unified.conf)
-(`/opt/ffmpeg-unified/lib`, then `ldconfig`). `/usr/local/bin/ffmpeg` and `ffprobe` are symlinks to it. No
-other `libav*.so.62` may exist on the system.
+Install for the whole system: [`/etc/ld.so.conf.d/00-ffmpeg-unified.conf`](../system/etc/ld.so.conf.d/00-ffmpeg-unified.conf)
+(`/opt/ffmpeg-unified/lib`) + `ldconfig`, and symlink `/usr/local/bin/ffmpeg` and `ffprobe` to it. No other
+`libav*.so.62` may be on the system.
 
-Not carried over from the old mainline build: LibreELEC's `vf-deinterlace-v4l2m2m` filter (Kodi doesn't use
-it). Kodi first tries the `*_rkmpp` decoders that are now in the library for codecs without a V4L2 decoder
-(e.g. MPEG-4/XviD). They can't open on this kernel (no vendor decoder), so Kodi falls back to software as
-before.
-
-**History:** until 2026-12-13 there were four:
-- mainline 8.1 tarball + LibreELEC patches in `/usr/local` (Kodi);
-- `/opt/ffmpeg-unified` (HW transcode);
-- `/opt/ffmpeg-rkmpp` (remux / older encoder chain);
-- the apt ffmpeg 6.0.1 `/usr/bin/ffmpeg` (libx264).
-
-The old `/usr/local` files are parked on the box in `/home/pi/usrlocal-ffmpeg-retired-20261213.todelete/`
-(`RESTORE.sh` puts them back with the old Kodi binary).
+For codecs without a V4L2 decoder (MPEG-4/XviD, VC-1, …) Kodi first tries the `*_rkmpp` decoders in this
+library. They can't open on mainline (no vendor decoder), so Kodi falls back to software decoding.
 
 **MPP** (`/opt/rkmpp`, encoder userspace for VEPU580): nyanmisaka/mpp `develop` `437bfbe`, unmodified:
 `cmake .. -DCMAKE_INSTALL_PREFIX=/opt/rkmpp -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DBUILD_TEST=ON -DBUILD_TEST_DEMO=ON`.
