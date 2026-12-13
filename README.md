@@ -44,14 +44,14 @@ left, so two 4K streams next to a 4K film in Kodi is the maximum (`max_4k_stream
 ## Drivers: mainline or not
 
 The kernel is chewitt's 6.19 plus LibreELEC's 187 Rockchip patches. Those patches are of two kinds:
-**FROMGIT** (accepted by the maintainers, lands in the next release, 6.20) and **FROMLIST** (submitted,
-still under review). Everything Kodi needs for playback runs on upstream drivers. Only the two streaming
+**FROMGIT** (accepted by the maintainers at the time; the release after 6.19 was named 7.0, so these are plain
+mainline since 7.0) and **FROMLIST** (submitted for review at the time). Mainline is at 7.3/7.4 (Dec 2026). Everything Kodi needs for playback runs on upstream drivers. Only the two streaming
 blocks (encoder, scaler) depend on drivers outside the kernel tree, and those are the ones maintained here.
 
 | Block | Interface | Driver | Status |
 |---|---|---|---|
-| **Display**: VOP2 + HDMI (dw-hdmi-qp) | DRM/KMS `/dev/dri/card0` | `rockchipdrm` | **Mainline**, plus FROMGIT 6.20 VOP2/AFBC/HDMI fixes and FROMLIST colour-format work (YUV422 output, 10/12-bit YUV, colour-format property: the 4K colour fix) |
-| **rkvdec** (HEVC/H.264/VP9, 4K 10-bit) | V4L2 stateless `/dev/video1` | `rkvdec` | Driver mainline (older chips); **RK3588 support (VDPU381) is FROMGIT 6.20**, Detlev Casanova (Collabora). Hence the `detlev` patch in ffmpeg |
+| **Display**: VOP2 + HDMI (dw-hdmi-qp) | DRM/KMS `/dev/dri/card0` | `rockchipdrm` | **Mainline**, plus VOP2/AFBC/HDMI fixes (FROMGIT, mainline since 7.0) and FROMLIST colour-format work (YUV422 output, 10/12-bit YUV, colour-format property: the 4K colour fix) |
+| **rkvdec** (HEVC/H.264/VP9, 4K 10-bit) | V4L2 stateless `/dev/video1` | `rkvdec` | Driver mainline (older chips); **RK3588 support (VDPU381) came as FROMGIT patches, mainline since 7.0**, Detlev Casanova (Collabora). Hence the `detlev` patch in ffmpeg |
 | **VPU121** (H.264 1080p, MPEG-2, VP8) | V4L2 stateless `/dev/video2` | `hantro` | **Mainline** |
 | **AV1 decoder** (VPU981) | V4L2 stateless `/dev/video4` | `hantro`/verisilicon | **Mainline**, plus FROMGIT/FROMLIST AV1 fixes |
 | **GPU** Mali-G610 | DRM `/dev/dri/renderD128` | `panthor` + Mesa 25.0.7 | **Mainline** (kernel and Mesa), plus our Mesa fix for software-decoded video textures |
