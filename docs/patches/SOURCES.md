@@ -6,7 +6,7 @@ changes" means uncommitted working-tree edits; the matching diff is in this fold
 | Component | Upstream | Commit (full) | Branch / tag | Commit date | Box path | Local changes |
 |---|---|---|---|---|---|---|
 | Kodi | https://github.com/xbmc/xbmc.git | `718914024eab69cb88818b496a83a2352b6e65a6` (= master `ecd0b7797be2118886506d822597220eae40a1a4` + our `kodi/0001`) | `fix/egl-async-sync` (`known-good-20260517-1-g718914024e`) | 2026-05-25 | `/home/pi/kodi-build/kodi-22` (built in `build-22-unified` against `/opt/ffmpeg-unified`) | 2 files → `kodi/0002-…UNCOMMITTED.diff` |
-| Kernel (running) | local tree on top of the base below | `b261d539b9d9` (= base + `kernel-vepu580/0001…0007`; the tree also has `7e3ed64e2`, rcawston's original files under `patches/`, not built) | `feat/vepu580-hevc-encoder` | 2026-12-13 | `/home/pi/kodi-build/linux-vepu580` (worktree, out dirs `out-vepu580`, `out-vepu580-dbg`) | clean |
+| Kernel (running) | local tree on top of the base below | `8efa121e5f2d` (= base + `kernel-vepu580/0001…0008`; the tree also has `7e3ed64e2`, rcawston's original files under `patches/`, not built) | `feat/vepu580-hevc-encoder` | 2026-12-13 | `/home/pi/kodi-build/linux-vepu580` (worktree, out dirs `out-vepu580`, `out-vepu580-dbg`) | clean |
 | Kernel base | https://github.com/chewitt/linux (tarball of `05f7e89ab9731565d8a62e3b5d1ec206485eeb0b`, "6.19.0") + the 187 LibreELEC `packages/linux/patches/rockchip/` patches; local git snapshot `f2db1ae62539e29fc45d1fb370655d66a2e3b837` | `05f7e89ab9…` + LibreELEC `7374d38131` | `main` (local) | 2026-09-12 (snapshot) | `/home/pi/kodi-build/linux-rockchip-hdr` | clean |
 | ffmpeg-rockchip (base of the ffmpeg build) | https://github.com/nyanmisaka/ffmpeg-rockchip.git | `f66f2f804627e4464c2d1b10181772b5437bb991` | `8.1` | 2026-04-23 | `/home/pi/src/ffmpeg-rockchip` | clean |
 | ffmpeg-unified (`/opt/ffmpeg-unified`, Kodi + kodi-stream) | worktree of ffmpeg-rockchip above | `ac8fb1cd3c` (= `f66f2f8046` + `ffmpeg-unified/0001…0016`) | `unified-v4l2-rkrga` | 2026-12-13 | `/home/pi/src/ffmpeg-unified` | clean |
@@ -39,7 +39,7 @@ LibreELEC's `PKG_PATCH_DIRS` for Rockchip is `default rockchip`; the `default` s
 pm-async) was **not** applied to our tree. None of them matter on this box.
 
 To rebuild elsewhere: download the chewitt tarball above, apply the LibreELEC `rockchip` patches at
-LibreELEC `7374d38131`, then `kernel-vepu580/0001…0004`, and use `kernel-vepu580/config-6.19.0-vepu580`.
+LibreELEC `7374d38131`, then `kernel-vepu580/0001…0008`, and use `kernel-vepu580/config-6.19.0-vepu580`.
 
 ## Remaining notes
 - LibreELEC ffmpeg `package.mk`'s second `PKG_VERSION` (`272ffca8790f4a333d06d5ad0a7c503709f1735f`) is the

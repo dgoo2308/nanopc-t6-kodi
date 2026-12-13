@@ -1,0 +1,95 @@
+From 8efa121e5f2de9e4320ef97ed25422f04adf511b Mon Sep 17 00:00:00 2001
+From: dgoo2308 <dgoo2308@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 19:09:57 +0700
+Subject: [PATCH] drm/bridge: dw-hdmi-qp: no CEC register access while
+ CEC_SWDISABLE is set
+
+The CEC core calls adap_log_addr(CEC_LOG_ADDR_INVALID) on every HPD drop for
+adapters without CEC_CAP_NEEDS_HPD, also while the adapter is disabled. The
+DRM HDMI CEC helper registers this adapter without that cap, and
+dw_hdmi_qp_cec_enable(false) sets CEC_SWDISABLE, which makes the CEC
+registers inaccessible: the CEC_ADDR write then raises an asynchronous
+SError and the kernel panics:
+
+  SError Interrupt on CPU0 ... Workqueue: events dw_hdmi_qp_rk3588_hpd_work
+  pc : regmap_write  <- dw_hdmi_qp_cec_log_addr <- cec_adap_unconfigure
+  <- __cec_s_phys_addr <- drm_connector_cec_phys_addr_invalidate
+  <- drm_atomic_helper_connector_hdmi_hotplug
+  Kernel panic - not syncing: Asynchronous SError Interrupt
+
+Hit on RK3588 when a CEC client clears its logical addresses (adapter
+disabled) and the sink pulses HPD at the same moment, e.g. Kodi (libcec)
+starting while the TV is on another input.
+
+Track whether the CEC block is enabled, keep the address in software while
+it is not (enable() programs the register), and do not touch the CEC
+registers from the shared IRQ handler while disabled.
+---
+ drivers/gpu/drm/bridge/synopsys/dw-hdmi-qp.c | 19 ++++++++++++++++++-
+ 1 file changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/bridge/synopsys/dw-hdmi-qp.c b/drivers/gpu/drm/bridge/synopsys/dw-hdmi-qp.c
+index 602c0b824..0a5ee7bef 100644
+--- a/drivers/gpu/drm/bridge/synopsys/dw-hdmi-qp.c
++++ b/drivers/gpu/drm/bridge/synopsys/dw-hdmi-qp.c
+@@ -146,6 +146,7 @@ struct dw_hdmi_qp_cec {
+ 	struct drm_connector *connector;
+ 	int irq;
+ 	u32 addresses;
++	bool enabled;	/* CEC block powered (CEC_SWDISABLE clear) */
+ 	struct cec_msg rx_msg;
+ 	u8 tx_status;
+ 	bool tx_done;
+@@ -1246,6 +1247,10 @@ static irqreturn_t dw_hdmi_qp_cec_hardirq(int irq, void *dev_id)
+ 	irqreturn_t ret = IRQ_HANDLED;
+ 	u32 stat;
+ 
++	/* registers are not accessible while CEC_SWDISABLE is set (shared IRQ) */
++	if (!cec->enabled)
++		return IRQ_NONE;
++
+ 	stat = dw_hdmi_qp_read(hdmi, CEC_INT_STATUS);
+ 	if (stat == 0)
+ 		return IRQ_NONE;
+@@ -1341,7 +1346,16 @@ static int dw_hdmi_qp_cec_log_addr(struct drm_bridge *bridge, u8 logical_addr)
+ 	else
+ 		cec->addresses |= BIT(logical_addr) | CEC_ADDR_BROADCAST;
+ 
+-	dw_hdmi_qp_write(hdmi, cec->addresses, CEC_ADDR);
++	/*
++	 * The CEC core also calls this while the adapter is disabled (adapters
++	 * without CEC_CAP_NEEDS_HPD get adap_log_addr(INVALID) on every HPD
++	 * drop). With CEC_SWDISABLE set the CEC registers are not accessible
++	 * and the write raises an asynchronous SError (kernel panic). Keep the
++	 * value; dw_hdmi_qp_cec_enable() programs the register when the block
++	 * is switched back on.
++	 */
++	if (cec->enabled)
++		dw_hdmi_qp_write(hdmi, cec->addresses, CEC_ADDR);
+ 
+ 	return 0;
+ }
+@@ -1349,10 +1363,12 @@ static int dw_hdmi_qp_cec_log_addr(struct drm_bridge *bridge, u8 logical_addr)
+ static int dw_hdmi_qp_cec_enable(struct drm_bridge *bridge, bool enable)
+ {
+ 	struct dw_hdmi_qp *hdmi = dw_hdmi_qp_from_bridge(bridge);
++	struct dw_hdmi_qp_cec *cec = hdmi->cec;
+ 	unsigned int irqs;
+ 	u32 swdisable;
+ 
+ 	if (!enable) {
++		cec->enabled = false;
+ 		dw_hdmi_qp_write(hdmi, 0, CEC_INT_MASK_N);
+ 		dw_hdmi_qp_write(hdmi, ~0, CEC_INT_CLEAR);
+ 
+@@ -1363,6 +1379,7 @@ static int dw_hdmi_qp_cec_enable(struct drm_bridge *bridge, bool enable)
+ 		swdisable = dw_hdmi_qp_read(hdmi, GLOBAL_SWDISABLE);
+ 		swdisable = swdisable & ~CEC_SWDISABLE;
+ 		dw_hdmi_qp_write(hdmi, swdisable, GLOBAL_SWDISABLE);
++		cec->enabled = true;
+ 
+ 		dw_hdmi_qp_write(hdmi, ~0, CEC_INT_CLEAR);
+ 		dw_hdmi_qp_write(hdmi, 1, CEC_LOCK_CONTROL);
+-- 
+2.34.1
+

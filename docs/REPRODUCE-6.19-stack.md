@@ -18,9 +18,11 @@ Build on the box itself (aarch64, gcc 11.4, Ubuntu 22.04 jammy) with **`-j4`**. 
 ## 1. Kernel `6.19.0-vepu580+` / `-dbg+`
 1. Base: chewitt/linux tarball `05f7e89ab9` + LibreELEC `7374d38131`
    `packages/linux/patches/rockchip/*.patch` (187, sorted, `patch -p1`). See `patches/SOURCES.md`.
-2. Our series on top: `git am patches/kernel-vepu580/0001…0007`:
+2. Our series on top: `git am patches/kernel-vepu580/0001…0008`:
    VEPU580 driver (rcawston v3), buffer-size fix, `max_cores`, `qos_priority`,
-   session pinning per core, busy counters (v4l2-mem2mem debugfs + rkvenc `load_stats`), per-core session pids.
+   session pinning per core, busy counters (v4l2-mem2mem debugfs + rkvenc `load_stats`), per-core session pids,
+   and 0008: dw-hdmi-qp CEC fix (no CEC register access while the CEC block is disabled; that write panicked the
+   kernel on an HDMI hotplug, e.g. when Kodi started).
 3. Config: `patches/kernel-vepu580/config-6.19.0-vepu580` (or `-dbg`, which adds netconsole and
    lockup/hung-task detectors). `make O=out-… olddefconfig Image modules dtbs`.
 4. `make headers_install INSTALL_HDR_PATH=…/hdr-install`: **ffmpeg must be configured against these
